@@ -1,0 +1,15 @@
+#!/bin/sh
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if ! git diff --quiet -- tools/line-limit/Cargo.toml tools/line-limit/Cargo.lock tools/line-limit/src; then
+    echo "Stage checker source and manifest changes before committing." >&2
+    exit 1
+fi
+
+untracked=$(git ls-files --others -- tools/line-limit/Cargo.toml tools/line-limit/Cargo.lock tools/line-limit/src) || exit 1
+if [ -n "$untracked" ]; then
+    echo "Stage checker source and manifest files before committing." >&2
+    exit 1
+fi
+
+exec cargo run --quiet --locked --manifest-path tools/line-limit/Cargo.toml --bin gitnest-line-limit -- --staged
