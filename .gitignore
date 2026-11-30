@@ -26,6 +26,17 @@ rustc-ice-*.txt
 # Temporary artifacts
 temp/
 tmp/
+Releases/
+.env
+.env.*
+!.env.example
 
-# Agent skills
-.agents/skills/
+# Local agent files and skill metadata
+.agents/
+skills-lock.json
+
+# Signing credentials and local publishing configuration
+*.pfx
+*.p12
+*.cer
+*.key
