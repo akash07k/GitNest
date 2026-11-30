@@ -1,0 +1,96 @@
+[package]
+name = "gitnest"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+description = "An accessible, portable GitHub repository synchronizer for Windows"
+readme = "README.md"
+repository = "https://github.com/akash07k/GitNest"
+publish = false
+include = [
+    ".cargo/config.toml",
+    ".config/dotnet-tools.json",
+    ".env.example",
+    ".githooks/pre-commit",
+    "build.bat",
+    "build.rs",
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+    "docs/**",
+    "install-line-limit-hook.bat",
+    "LICENSE",
+    "packaging/**",
+    "README.md",
+    "rust-toolchain.toml",
+    "src/**",
+    "tests/**",
+    "tools/line-limit/Cargo.lock",
+    "tools/line-limit/Cargo.toml",
+    "tools/line-limit/README.md",
+    "tools/line-limit/src/**",
+    "tools/line-limit/tests/**",
+]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flexi_logger = "0.31"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+toml = "0.9"
+wxdragon = { version = "0.9.25", default-features = false }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+windows-core = "0.62"
+velopack = "1.3.39-g8d2844f"
+
+[build-dependencies]
+embed-manifest = "1.4"
+winres = "0.1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "allow"
+missing_errors_doc = "allow"             # internal application crate
+missing_panics_doc = "allow"             # internal application crate
+panic_in_result_fn = "warn"
+missing_assert_message = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+clone_on_ref_ptr = "warn"
+redundant_clone = "warn"
+rc_buffer = "warn"
+string_add = "warn"
+wildcard_imports = "warn"
+dbg_macro = "warn"
+todo = "warn"
+as_conversions = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+module_inception = "allow"
+enum_glob_use = "allow"
+too_many_lines = "allow"                 # repository policy is 600 nonblank lines
+similar_names = "allow"                  # test fixtures and Win32 bindings intentionally mirror terms
+items_after_statements = "allow"         # local constants keep phase parsers next to their use
+
+[profile.release]
+strip = true
+opt-level = "s"
+lto = true
+codegen-units = 1
+
