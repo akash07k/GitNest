@@ -1,0 +1,122 @@
+//! Velopack update checks shared by installed and portable `GitNest` builds.
+
+use anyhow::{Context, Result, anyhow};
+use std::path::{Path, PathBuf};
+use velopack::{
+    UpdateCheck, UpdateManager,
+    sources::{GithubSource, NoneSource},
+};
+
+const REPOSITORY: &str = "https://github.com/akash07k/GitNest";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Unmanaged,
+    Current,
+    Available(String),
+}
+
+/// Selects the persistent storage root for the running Velopack build.
+///
+/// # Errors
+/// Returns an error when the executable has no parent or installed user storage is unavailable.
+pub fn storage_root(executable: &Path) -> Result<PathBuf> {
+    let portable = executable
+        .parent()
+        .context("executable has no parent folder")?
+        .to_path_buf();
+    let manager = UpdateManager::new(NoneSource {}, None, None);
+    match manager {
+        Ok(manager) if !manager.get_is_portable() => {
+            let local = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .ok_or_else(|| anyhow!("LOCALAPPDATA is unavailable"))?;
+            Ok(local.join("GitNest"))
+        }
+        Ok(_) => Ok(find_portable_root(&portable).unwrap_or(portable)),
+        Err(velopack::Error::NotInstalled(_)) => Ok(portable),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn find_portable_root(executable_directory: &Path) -> Option<PathBuf> {
+    executable_directory
+        .ancestors()
+        .take(4)
+        .find(|path| path.join(".portable").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Checks GitHub Releases for a newer stable `GitNest` release.
+///
+/// # Errors
+/// Returns an error when the release feed cannot be read or decoded.
+pub fn check() -> Result<Status> {
+    let manager = manager()?;
+    let Some(manager) = manager else {
+        return Ok(Status::Unmanaged);
+    };
+    Ok(
+        match manager
+            .check_for_updates()
+            .context("checking GitHub Releases")?
+        {
+            UpdateCheck::UpdateAvailable(update) => {
+                Status::Available(update.TargetFullRelease.Version.clone())
+            }
+            UpdateCheck::RemoteIsEmpty | UpdateCheck::NoUpdateAvailable => Status::Current,
+        },
+    )
+}
+
+/// Downloads an available release and asks Velopack to apply it after exit.
+///
+/// # Errors
+/// Returns an error when no update is available or download/apply preparation fails.
+pub fn download_and_wait_for_restart() -> Result<String> {
+    let manager = manager()?.ok_or_else(|| anyhow!("this copy is not a Velopack release"))?;
+    let update = match manager
+        .check_for_updates()
+        .context("checking GitHub Releases")?
+    {
+        UpdateCheck::UpdateAvailable(update) => update,
+        UpdateCheck::RemoteIsEmpty | UpdateCheck::NoUpdateAvailable => {
+            return Err(anyhow!("GitNest is already up to date"));
+        }
+    };
+    let version = update.TargetFullRelease.Version.clone();
+    manager
+        .download_updates(&update, None)
+        .context("downloading the GitNest update")?;
+    manager
+        .wait_exit_then_apply_updates(&*update, false, true, Vec::<String>::new())
+        .context("preparing the GitNest update")?;
+    Ok(version)
+}
+
+fn manager() -> Result<Option<UpdateManager>> {
+    let source = GithubSource::new(REPOSITORY, None, false);
+    match UpdateManager::new(source, None, None) {
+        Ok(manager) => Ok(Some(manager)),
+        Err(velopack::Error::NotInstalled(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_data_root_uses_velopack_root_not_replaceable_current_folder() -> Result<()> {
+        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+        std::fs::write(root.path().join(".portable"), "")?;
+        let current = root.path().join("current");
+        std::fs::create_dir(&current)?;
+        assert_eq!(
+            find_portable_root(&current),
+            Some(root.path().to_path_buf())
+        );
+        Ok(())
+    }
+}
