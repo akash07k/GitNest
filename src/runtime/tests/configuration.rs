@@ -1,0 +1,357 @@
+use super::*;
+
+#[test]
+fn configuration_failures_are_distinct_from_operation_failures() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let config = Config::default();
+    let runtime = Runtime::start(root.path().to_path_buf(), config.clone())?;
+    let saved = std::fs::read(root.path().join("config.toml"))?;
+    let mut invalid = config;
+    invalid.settings.interval_minutes = 0;
+    for (command, expected) in [
+        (Command::Update(invalid), ErrorSource::Configuration),
+        (Command::Sync(vec![99]), ErrorSource::Operation),
+    ] {
+        runtime.send(command)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = runtime
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            match event {
+                Event::Error { source, message } => {
+                    assert_eq!(source, expected, "{message}");
+                    break;
+                }
+                Event::ConfigChanged(_) => {
+                    panic!("a rejected command must not acknowledge a configuration save");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            std::fs::read(root.path().join("config.toml"))?,
+            saved,
+            "rejected commands must preserve saved configuration"
+        );
+    }
+    runtime.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn global_and_repository_schedules_manual_sync_and_non_destructive_removal() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let folder = root.path().join("missing");
+    let mut config = Config::default();
+    config.settings.automatic = false;
+    config.repositories.push(Repository {
+        id: 1,
+        name: "Missing".into(),
+        path: folder.clone(),
+        automatic: false,
+        interval_minutes: Some(1),
+        push: true,
+        branch: None,
+    });
+    assert!(deadlines(&config, Instant::now()).is_empty());
+    let runtime = Runtime::start(root.path().to_path_buf(), config)?;
+    runtime.send(Command::Sync(vec![1]))?;
+    let mut status = None;
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(10) {
+        for event in runtime.try_events() {
+            if let Event::Status {
+                outcome, automatic, ..
+            } = event
+            {
+                assert!(
+                    !automatic,
+                    "manual synchronization must bypass automatic flags"
+                );
+                status = Some(outcome.status);
+            }
+        }
+        if status.is_some() && !runtime.busy.load(Ordering::Acquire) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(status, Some(Status::Missing));
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("keep"), "user files")?;
+    runtime.send(Command::Remove(vec![1]))?;
+    let began = Instant::now();
+    let mut removed = false;
+    while began.elapsed() < Duration::from_secs(10) {
+        removed |= runtime.try_events().iter().any(
+            |event| matches!(event, Event::ConfigChanged(config) if config.repositories.is_empty()),
+        );
+        if removed {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    runtime.shutdown()?;
+    assert!(removed);
+    assert_eq!(std::fs::read_to_string(folder.join("keep"))?, "user files");
+    assert_eq!(Config::load(root.path())?.repositories, []);
+    Ok(())
+}
+
+#[test]
+fn scheduling_uses_one_future_deadline_and_overrides() {
+    let config = Config {
+        repositories: vec![
+            Repository {
+                id: 1,
+                name: "Global".into(),
+                path: PathBuf::from("one"),
+                automatic: true,
+                interval_minutes: None,
+                push: true,
+                branch: None,
+            },
+            Repository {
+                id: 2,
+                name: "Override".into(),
+                path: PathBuf::from("two"),
+                automatic: true,
+                interval_minutes: Some(5),
+                push: true,
+                branch: None,
+            },
+            Repository {
+                id: 3,
+                name: "Off".into(),
+                path: PathBuf::from("three"),
+                automatic: false,
+                interval_minutes: None,
+                push: true,
+                branch: None,
+            },
+        ],
+        ..Config::default()
+    };
+    let now = Instant::now();
+    let deadlines = deadlines(&config, now);
+    assert_eq!(deadlines[&1].duration_since(now), Duration::from_mins(30));
+    assert_eq!(deadlines[&2].duration_since(now), Duration::from_secs(300));
+    assert!(!deadlines.contains_key(&3));
+}
+
+#[test]
+fn missed_deadlines_coalesce_and_every_automatic_failure_has_an_event() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let mut config = Config::default();
+    config.repositories.push(Repository {
+        id: 1,
+        name: "Missing".into(),
+        path: root.path().join("missing"),
+        automatic: true,
+        interval_minutes: Some(1),
+        push: true,
+        branch: None,
+    });
+    let now = Instant::now();
+    let overdue = now.checked_sub(Duration::from_secs(600)).unwrap();
+    let existing = HashMap::from([(1, overdue)]);
+    let mut renamed = config.clone();
+    renamed.repositories[0].name = "Renamed".into();
+    assert_eq!(
+        changed_deadlines(&config, &renamed, &existing, now)[&1],
+        overdue,
+        "unrelated preferences must not postpone a pending attempt"
+    );
+    renamed.settings.automatic = false;
+    assert!(changed_deadlines(&config, &renamed, &existing, now).is_empty());
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    worker.deadlines = existing;
+    worker.sync(1, Attempt::Automatic);
+    assert_eq!(
+        worker.deadlines.len(),
+        1,
+        "missed intervals must not create a catch-up queue"
+    );
+    assert!(worker.deadlines[&1] >= now + Duration::from_secs(60));
+    worker.sync(1, Attempt::Automatic);
+    let failures = events.try_iter().filter(|event|
+        matches!(event, Event::Status { automatic: true, outcome, .. } if outcome.status == Status::Missing)).count();
+    assert_eq!(
+        failures, 2,
+        "each automatic failure must remain eligible for a notification"
+    );
+    let mut two = worker.config.clone();
+    let mut second = two.repositories[0].clone();
+    second.id = 2;
+    two.repositories.push(second);
+    let old = now.checked_sub(Duration::from_secs(60)).unwrap();
+    let ordered = HashMap::from([(1, now), (2, old)]);
+    assert_eq!(
+        due_repository(&two, &ordered, now),
+        Some(2),
+        "a short interval must not starve older pending repositories"
+    );
+    Ok(())
+}
+
+#[test]
+fn busy_rejection_and_failed_removal_leave_registration_and_files_intact() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let folder = root.path().join("repo");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("keep"), "unchanged")?;
+    let mut config = Config::default();
+    config.settings.automatic = false;
+    config.repositories.push(Repository {
+        id: 1,
+        name: "Existing".into(),
+        path: folder.clone(),
+        automatic: true,
+        interval_minutes: None,
+        push: true,
+        branch: None,
+    });
+    let runtime = Runtime::start(root.path().to_path_buf(), config.clone())?;
+    runtime.pending.store(1, Ordering::Release);
+    assert!(runtime.send(Command::Remove(vec![1])).is_err());
+    runtime.pending.store(0, Ordering::Release);
+    runtime.shutdown()?;
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    let path = root.path().join("config.toml");
+    let original_permissions = std::fs::metadata(&path)?.permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions)?;
+    let result = worker.handle(Command::Remove(vec![1]));
+    std::fs::set_permissions(&path, original_permissions)?;
+    assert!(result.is_err());
+    assert_eq!(worker.config.repositories.len(), 1);
+    assert!(
+        events
+            .try_iter()
+            .all(|event| !matches!(event, Event::ConfigChanged(_)))
+    );
+    assert_eq!(std::fs::read_to_string(folder.join("keep"))?, "unchanged");
+    worker.handle(Command::Remove(vec![1]))?;
+    let next = worker.with_repository(folder, "Re-added".into(), Attempt::Automatic, None)?;
+    assert_eq!(
+        next.repositories[0].id, 2,
+        "IDs must not be reused during a session"
+    );
+    Ok(())
+}
+
+#[test]
+fn coordinator_rechecks_removal_after_sync_was_queued() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let folder = root.path().join("repo");
+    std::fs::create_dir(&folder)?;
+    let mut config = Config::default();
+    config.settings.automatic = false;
+    config.repositories.push(Repository {
+        id: 1,
+        name: "Existing".into(),
+        path: folder,
+        automatic: true,
+        interval_minutes: None,
+        push: true,
+        branch: None,
+    });
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    worker.queue_sync(1, Attempt::Manual);
+    let error = worker
+        .handle(Command::Remove(vec![1]))
+        .expect_err("queued synchronization must block removal");
+    assert!(error.to_string().contains("wait for synchronization"));
+    assert_eq!(worker.config.repositories.len(), 1);
+    assert!(events.try_iter().all(|event| !matches!(
+        event,
+        Event::ConfigChanged(_)
+            | Event::Schedule {
+                id: 1,
+                next_due: None
+            }
+    )));
+    Ok(())
+}
+
+#[test]
+fn progress_and_schedule_events_are_repository_directed_and_change_driven() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let mut config = Config::default();
+    config.settings.automatic = false;
+    for id in [1, 2] {
+        config.repositories.push(Repository {
+            id,
+            name: format!("Repo {id}"),
+            path: root.path().join(format!("missing-{id}")),
+            automatic: true,
+            interval_minutes: None,
+            push: true,
+            branch: None,
+        });
+    }
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    worker.reschedule();
+    let initial: Vec<_> = events.try_iter().collect();
+    assert_eq!(initial.len(), 2);
+    assert!(
+        initial
+            .iter()
+            .all(|event| matches!(event, Event::Schedule { next_due: None, .. }))
+    );
+    worker.handle(Command::Sync(vec![2]))?;
+    let manual: Vec<_> = events.try_iter().collect();
+    let progress: Vec<_> = manual
+        .iter()
+        .filter_map(|event| match event {
+            Event::Progress {
+                id,
+                phase,
+                automatic,
+            } => {
+                assert!(!automatic);
+                Some((*id, *phase))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, vec![(2, Phase::Queued), (2, Phase::Syncing)]);
+    assert!(manual.iter().any(|event| matches!(
+        event,
+        Event::Schedule {
+            id: 2,
+            next_due: None
+        }
+    )));
+    let mut next = worker.config.clone();
+    next.settings.automatic = true;
+    worker.handle(Command::Update(next))?;
+    let scheduled: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Schedule { id, next_due } => Some((id, next_due)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(scheduled.len(), 2);
+    assert!(
+        scheduled
+            .iter()
+            .all(|(_, due)| due.is_some_and(|due| due > SystemTime::now()))
+    );
+    worker.handle(Command::Remove(vec![2]))?;
+    assert!(events.try_iter().any(|event| matches!(
+        event,
+        Event::Schedule {
+            id: 2,
+            next_due: None
+        }
+    )));
+    assert!(
+        events.try_iter().next().is_none(),
+        "idle operation must not generate schedule polls"
+    );
+    Ok(())
+}
