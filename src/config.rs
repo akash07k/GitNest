@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub struct Config {
     pub settings: Settings,
     pub repositories: Vec<Repository>,
+    #[serde(default)]
+    pub last_repository_id: u64,
 }
 
 /// Global preferences, with automatic synchronization initially enabled every thirty minutes.
@@ -33,6 +35,10 @@ pub struct Settings {
     pub max_parallel: u8,
     #[serde(default, skip_serializing_if = "is_disabled")]
     pub announce_automatic_success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_policy: Option<NotificationPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_window: Option<SyncWindow>,
 }
 
 impl Default for Settings {
@@ -46,7 +52,69 @@ impl Default for Settings {
             automatic_updates: true,
             max_parallel: 16,
             announce_automatic_success: false,
+            notification_policy: None,
+            sync_window: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationPolicy {
+    All,
+    Attention,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncWeekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl SyncWeekday {
+    pub const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Monday => "Mon",
+            Self::Tuesday => "Tue",
+            Self::Wednesday => "Wed",
+            Self::Thursday => "Thu",
+            Self::Friday => "Fri",
+            Self::Saturday => "Sat",
+            Self::Sunday => "Sun",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncWindow {
+    pub days: Vec<SyncWeekday>,
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+impl SyncWindow {
+    /// # Errors
+    /// Rejects empty/duplicate weekdays, invalid clock values, and equal boundaries.
+    pub fn validate(&self) -> Result<()> {
+        validate_sync_window(Some(self))
     }
 }
 
@@ -65,6 +133,14 @@ pub struct Repository {
     pub push: bool,
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_policy: Option<NotificationPolicy>,
+    #[serde(default = "enabled")]
+    pub inherit_sync_window: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_window: Option<SyncWindow>,
 }
 
 fn enabled() -> bool {
@@ -101,6 +177,14 @@ impl Config {
                 path.display()
             )
         })?;
+        config.last_repository_id = config.last_repository_id.max(
+            config
+                .repositories
+                .iter()
+                .map(|repository| repository.id)
+                .max()
+                .unwrap_or(0),
+        );
         for repository in &mut config.repositories {
             repository.path = resolve_path(root, &repository.path)?;
         }
@@ -119,6 +203,17 @@ impl Config {
             "maximum concurrent repositories must be between 1 and 64"
         );
         validate_hotkey(&self.settings.hotkey)?;
+        validate_sync_window(self.settings.sync_window.as_ref())?;
+        ensure!(
+            self.last_repository_id
+                >= self
+                    .repositories
+                    .iter()
+                    .map(|repository| repository.id)
+                    .max()
+                    .unwrap_or(0),
+            "repository identity high-water mark is invalid"
+        );
         let mut ids = HashSet::new();
         let mut paths = HashSet::new();
         for repository in &self.repositories {
@@ -142,6 +237,20 @@ impl Config {
                     repository.id
                 );
             }
+            if let Some(group) = &repository.group {
+                ensure!(
+                    group.trim() == group
+                        && (1..=64).contains(&group.chars().count())
+                        && !group.chars().any(char::is_control)
+                        && !matches!(
+                            group.to_ascii_lowercase().as_str(),
+                            "all groups" | "ungrouped"
+                        ),
+                    "repository {} has an invalid group name",
+                    repository.id
+                );
+            }
+            validate_sync_window(repository.sync_window.as_ref())?;
             let path = resolve_path(root, &repository.path)?;
             let text = path
                 .to_str()
@@ -168,11 +277,20 @@ impl Config {
         root: &Path,
         before_replace: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        self.validate(root)?;
+        let mut stored = self.clone();
+        stored.normalize_repository_groups();
+        stored.last_repository_id = stored.last_repository_id.max(
+            stored
+                .repositories
+                .iter()
+                .map(|repository| repository.id)
+                .max()
+                .unwrap_or(0),
+        );
+        stored.validate(root)?;
         let root = fs::canonicalize(root)
             .with_context(|| format!("opening portable root {}", root.display()))?;
         let path = root.join("config.toml");
-        let mut stored = self.clone();
         for repository in &mut stored.repositories {
             let absolute = resolve_path(&root, &repository.path)?;
             repository.path = absolute
@@ -213,6 +331,110 @@ impl Config {
             })
             .flatten()
     }
+
+    #[must_use]
+    pub fn effective_sync_window<'a>(
+        &'a self,
+        repository: &'a Repository,
+    ) -> Option<&'a SyncWindow> {
+        if repository.inherit_sync_window {
+            self.settings.sync_window.as_ref()
+        } else {
+            repository.sync_window.as_ref()
+        }
+    }
+
+    #[must_use]
+    pub fn effective_notification_policy(&self, repository: &Repository) -> NotificationPolicy {
+        repository.notification_policy.unwrap_or_else(|| {
+            self.settings.notification_policy.unwrap_or(
+                if self.settings.announce_automatic_success {
+                    NotificationPolicy::All
+                } else {
+                    NotificationPolicy::Attention
+                },
+            )
+        })
+    }
+
+    #[must_use]
+    pub fn global_notification_policy(&self) -> NotificationPolicy {
+        self.settings
+            .notification_policy
+            .unwrap_or(if self.settings.announce_automatic_success {
+                NotificationPolicy::All
+            } else {
+                NotificationPolicy::Attention
+            })
+    }
+
+    #[must_use]
+    pub fn group_names(&self) -> Vec<String> {
+        let mut groups: Vec<_> = self
+            .repositories
+            .iter()
+            .filter_map(|repository| repository.group.clone())
+            .collect();
+        groups.sort_by_key(|group| group.to_lowercase());
+        groups.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+        groups
+    }
+
+    pub(crate) const fn next_repository_id(&self) -> Option<u64> {
+        self.last_repository_id.checked_add(1)
+    }
+
+    pub(crate) fn normalize_repository_groups(&mut self) {
+        let groups: Vec<String> = self
+            .repositories
+            .iter()
+            .filter_map(|repository| repository.group.clone())
+            .collect();
+        for repository in &mut self.repositories {
+            if let Some(group) = &repository.group
+                && let Some(canonical) = groups
+                    .iter()
+                    .find(|candidate| candidate.eq_ignore_ascii_case(group))
+            {
+                repository.group = Some(canonical.clone());
+            }
+        }
+    }
+}
+
+fn validate_sync_window(window: Option<&SyncWindow>) -> Result<()> {
+    let Some(window) = window else {
+        return Ok(());
+    };
+    ensure!(
+        !window.days.is_empty()
+            && window.days.iter().copied().collect::<HashSet<_>>().len() == window.days.len(),
+        "sync windows need at least one unique weekday"
+    );
+    ensure!(
+        window.start_minute < 1440
+            && window.end_minute < 1440
+            && window.start_minute != window.end_minute,
+        "sync window times must be valid and different"
+    );
+    Ok(())
+}
+
+pub fn parse_clock_time(text: &str) -> Result<u16> {
+    let (hour, minute) = text.trim().split_once(':').context("time must use HH:MM")?;
+    ensure!(hour.len() == 2 && minute.len() == 2, "time must use HH:MM");
+    let hour = hour.parse::<u16>().context("hour must be a number")?;
+    let minute = minute.parse::<u16>().context("minute must be a number")?;
+    ensure!(
+        hour < 24 && minute < 60,
+        "time must be between 00:00 and 23:59"
+    );
+    Ok(hour * 60 + minute)
+}
+
+#[must_use]
+pub fn format_clock_time(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 /// Converts whole positive minutes without imposing an arbitrary product limit.
@@ -368,165 +590,4 @@ pub fn validate_hotkey(text: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn display_paths_preserves_nonstandard_windows_paths() {
-        for (path, expected) in [
-            (r"\\?\D:\tmp\hello", r"D:\tmp\hello"),
-            (r"\\?\UNC\server\share\repo", r"\\server\share\repo"),
-            (r"\\?\D:\資料\hello", r"D:\資料\hello"),
-            (r"D:\tmp\hello", r"D:\tmp\hello"),
-            (r"\\?\D:\tmp\name. ", r"\\?\D:\tmp\name. "),
-            (r"\\?\D:\tmp\NUL.txt", r"\\?\D:\tmp\NUL.txt"),
-            (r"\\?\Volume{abc}\repo", r"\\?\Volume{abc}\repo"),
-        ] {
-            assert_eq!(display_path(Path::new(path)), expected, "{path}");
-        }
-        let long = format!(r"\\?\D:\{}", "a".repeat(260));
-        assert_eq!(display_path(Path::new(&long)), long);
-    }
-
-    #[test]
-    fn portable_roundtrip_and_failed_save_preserve_file() -> Result<()> {
-        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let inside = root.path().join("repo");
-        fs::create_dir(&inside)?;
-        let mut config = Config::load(root.path())?;
-        config.repositories.push(Repository {
-            id: 1,
-            name: "Repo".into(),
-            path: fs::canonicalize(inside)?,
-            automatic: false,
-            interval_minutes: Some(12),
-            push: true,
-            branch: None,
-        });
-        config.save(root.path())?;
-        let before = fs::read(root.path().join("config.toml"))?;
-        assert!(String::from_utf8_lossy(&before).contains("path = \"repo\""));
-        assert_eq!(Config::load(root.path())?, config);
-        config.settings.interval_minutes = 0;
-        assert!(config.save(root.path()).is_err());
-        assert_eq!(fs::read(root.path().join("config.toml"))?, before);
-        Ok(())
-    }
-
-    #[test]
-    fn announcement_preference_defaults_off_and_roundtrips() -> Result<()> {
-        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let mut config = Config::load(root.path())?;
-        let path = root.path().join("config.toml");
-        assert!(!config.settings.announce_automatic_success);
-        assert!(!fs::read_to_string(&path)?.contains("announce_automatic_success"));
-        config.settings.announce_automatic_success = true;
-        config.save(root.path())?;
-        assert!(fs::read_to_string(&path)?.contains("announce_automatic_success = true"));
-        assert!(
-            Config::load(root.path())?
-                .settings
-                .announce_automatic_success
-        );
-        config.settings.announce_automatic_success = false;
-        config.save(root.path())?;
-        assert!(!fs::read_to_string(path)?.contains("announce_automatic_success"));
-        Ok(())
-    }
-
-    #[test]
-    fn two_way_and_parallel_defaults_are_configurable_and_bounded() -> Result<()> {
-        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let mut config = Config::load(root.path())?;
-        assert!(!config.settings.startup);
-        assert!(config.settings.push);
-        assert!(config.settings.automatic_updates);
-        assert_eq!(config.settings.max_parallel, 16);
-        config.repositories.push(Repository {
-            id: 1,
-            name: "Fixture".into(),
-            path: root.path().join("missing"),
-            automatic: false,
-            interval_minutes: None,
-            push: false,
-            branch: Some("feature/例".into()),
-        });
-        config.settings.push = false;
-        config.settings.automatic_updates = false;
-        config.settings.max_parallel = 64;
-        config.save(root.path())?;
-        let saved = Config::load(root.path())?;
-        assert!(!saved.settings.push);
-        assert!(!saved.settings.automatic_updates);
-        assert_eq!(saved.settings.max_parallel, 64);
-        assert!(!saved.repositories[0].push);
-        assert_eq!(saved.repositories[0].branch.as_deref(), Some("feature/例"));
-        for invalid in [0, 65] {
-            config.settings.max_parallel = invalid;
-            assert!(config.validate(root.path()).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn persisted_hotkey_matches_runtime_validation() -> Result<()> {
-        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let mut config = Config::default();
-        for hotkey in ["Ctrl+Alt+F12", "Ctrl+Ctrl+G", "Ctrl+Control+G", "Ctrl+F25"] {
-            config.settings.hotkey = hotkey.into();
-            assert!(config.validate(root.path()).is_err(), "{hotkey}");
-        }
-        for hotkey in ["Ctrl+Alt+G", "Control+Shift+F24"] {
-            config.settings.hotkey = hotkey.into();
-            assert!(config.validate(root.path()).is_ok(), "{hotkey}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_config_is_not_replaced_and_paths_cannot_duplicate() -> Result<()> {
-        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let path = root.path().join("config.toml");
-        fs::write(&path, "not valid = [")?;
-        assert!(Config::load(root.path()).is_err());
-        assert_eq!(fs::read_to_string(&path)?, "not valid = [");
-        let mut config = Config::default();
-        for (id, path) in [(1, "."), (2, "x\\..")] {
-            config.repositories.push(Repository {
-                id,
-                name: "Repo".into(),
-                path: PathBuf::from(path),
-                automatic: true,
-                interval_minutes: None,
-                push: true,
-                branch: None,
-            });
-        }
-        assert!(config.validate(root.path()).is_err());
-        assert!(interval(u64::MAX).is_err());
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn readonly_destination_preserves_the_previous_configuration() -> Result<()> {
-        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let config = Config::load(root.path())?;
-        let path = root.path().join("config.toml");
-        let before = fs::read(&path)?;
-        let original_permissions = fs::metadata(&path)?.permissions();
-        let mut readonly = original_permissions.clone();
-        readonly.set_readonly(true);
-        fs::set_permissions(&path, readonly)?;
-        let mut edited = config;
-        edited.settings.automatic = false;
-        let result = edited.save(root.path());
-        fs::set_permissions(&path, original_permissions)?;
-        assert!(
-            result.is_err(),
-            "atomic replacement must not bypass read-only storage"
-        );
-        assert_eq!(fs::read(&path)?, before);
-        Ok(())
-    }
-}
+mod tests;
