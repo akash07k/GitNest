@@ -1,20 +1,26 @@
 use super::{
-    Arc, AtomicBool, AtomicUsize, Cancellation, Config, Context, Git, HashMap, HashSet, JoinHandle,
-    Mutex, Ordering, Outcome, PathBuf, Receiver, RemoteBranches, Request, Result, SyncPolicyGate,
-    SyncSender, SystemTime, TrySendError, VecDeque, Worker, bail, config, ensure, logging, mpsc,
-    thread,
+    Arc, AtomicBool, AtomicUsize, Cancellation, Config, Context, Git, HashMap, HashSet,
+    HistoryRecord, HistoryStore, JoinHandle, Mutex, NotificationPolicy, Ordering, Outcome, PathBuf,
+    Receiver, RemoteBranches, Request, Result, SyncPolicyGate, SyncSender, SyncWindow, SystemTime,
+    TrySendError, VecDeque, Worker, bail, config, ensure, logging, mpsc, thread,
 };
 
 /// UI requests; registrations require a fresh operation token and an empty Sync means all repositories.
 #[derive(Clone, Debug)]
 pub enum Command {
     Sync(Vec<u64>),
+    Retry(Vec<u64>),
+    SyncGroup(Option<String>),
     AddExisting {
         path: PathBuf,
         name: String,
         automatic: bool,
         interval_minutes: Option<u64>,
         branch: Option<String>,
+        group: Option<String>,
+        notification_policy: Option<NotificationPolicy>,
+        inherit_sync_window: bool,
+        sync_window: Option<SyncWindow>,
         cancellation: Cancellation,
     },
     Clone {
@@ -24,6 +30,10 @@ pub enum Command {
         automatic: bool,
         interval_minutes: Option<u64>,
         branch: Option<String>,
+        group: Option<String>,
+        notification_policy: Option<NotificationPolicy>,
+        inherit_sync_window: bool,
+        sync_window: Option<SyncWindow>,
         pin_branch: bool,
         cancellation: Cancellation,
     },
@@ -47,10 +57,18 @@ pub enum Command {
 #[derive(Clone, Debug)]
 pub enum Event {
     ConfigChanged(Config),
+    HistorySnapshot(Vec<HistoryRecord>),
+    HistoryAdded(HistoryRecord),
+    ActionAcknowledged(String),
     Status {
         id: u64,
         outcome: Outcome,
         automatic: bool,
+    },
+    Deferred {
+        id: u64,
+        next_due: SystemTime,
+        reason: String,
     },
     Added {
         id: u64,
@@ -72,6 +90,10 @@ pub enum Event {
         id: u64,
         detail: String,
         automatic: bool,
+    },
+    QueueWithdrawn {
+        id: u64,
+        reason: String,
     },
     /// The next automatic attempt, emitted on changes; None means disabled or removed.
     Schedule {
@@ -170,19 +192,26 @@ impl Runtime {
         let current = Arc::new(Mutex::new(None));
         let active_cancellations = Arc::new(Mutex::new(HashMap::new()));
         let update_active = Arc::new(AtomicBool::new(false));
-        let next_id = config
-            .repositories
-            .iter()
-            .map(|repository| repository.id)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1);
+        let next_id = config.next_repository_id();
+        config.last_repository_id = next_id.and_then(|id| id.checked_sub(1)).unwrap_or(u64::MAX);
         let push_policies = SyncPolicyGate::from_config(&config);
+        let (history, history_error) = match HistoryStore::load(&root, &config.repositories) {
+            Ok(history) => (history, None),
+            Err(error) => {
+                let message = format!(
+                    "loading synchronization history failed; in-memory history will not persist: {error:#}"
+                );
+                log::error!("{message}");
+                (HistoryStore::unavailable(), Some(message))
+            }
+        };
         let worker = Worker {
             root,
             config,
             git,
             push_policies,
+            history,
+            history_error,
             requests,
             events: sender,
             cancellation: Cancellation::new(),
@@ -198,7 +227,14 @@ impl Runtime {
             active: HashMap::new(),
             jobs: HashMap::new(),
             deadlines: HashMap::new(),
+            clock_instant: std::time::Instant::now(),
+            clock_system: chrono::Local::now().timestamp(),
+            clock_offset: {
+                use chrono::Offset;
+                chrono::Local::now().offset().fix().local_minus_utc()
+            },
             successes: HashMap::new(),
+            last_status: HashMap::new(),
             next_id,
             #[cfg(test)]
             sync_gate: None,

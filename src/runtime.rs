@@ -1,7 +1,8 @@
 //! A single command worker with deadline-driven scheduling and transactional configuration updates.
 
-use crate::config::{Config, Repository};
+use crate::config::{Config, NotificationPolicy, Repository, SyncWeekday, SyncWindow};
 use crate::git::{Cancellation, Git, Outcome, RemoteBranches, Status, SyncPolicy, SyncPolicyGate};
+use crate::history::{HistoryOrigin, HistoryRecord, HistoryStore};
 use crate::{config, logging, updates};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -19,9 +20,11 @@ mod scheduling;
 
 pub use api::{Command, ErrorSource, Event, Phase, RegistrationResult, Runtime, UpdateResult};
 #[cfg(test)]
+use commands::NewRepository;
+#[cfg(test)]
 use coordinator::SyncGate;
 use coordinator::{Request, Worker};
-use scheduling::{Attempt, canonical_key, changed_deadlines};
+use scheduling::{Attempt, QueueResult, canonical_key, changed_deadlines, deferred_deadline};
 #[cfg(test)]
 use scheduling::{deadlines, due_repository};
 

@@ -15,6 +15,10 @@ fn queued_registration_cancel_is_owned_and_does_not_cancel_an_unrelated_sync() -
         interval_minutes: None,
         push: true,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
     });
     let (runtime, started, release) = paused_runtime(root.path().to_path_buf(), config)?;
     let before = std::fs::read(root.path().join("config.toml"))?;
@@ -28,6 +32,10 @@ fn queued_registration_cancel_is_owned_and_does_not_cancel_an_unrelated_sync() -
         name: String::new(),
         automatic: true,
         interval_minutes: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
         branch: None,
         cancellation: operation.clone(),
     })?;
@@ -101,6 +109,10 @@ fn bounded_sync_pool_overlaps_jobs_and_coalesces_duplicate_repository() -> Resul
             interval_minutes: None,
             push: true,
             branch: None,
+            group: None,
+            notification_policy: None,
+            inherit_sync_window: true,
+            sync_window: None,
         });
     }
     let (runtime, started, release) = paused_runtime(root.path().to_path_buf(), config)?;
@@ -198,6 +210,10 @@ fn linked_worktrees_share_one_sync_slot() -> Result<()> {
             interval_minutes: None,
             push: true,
             branch: None,
+            group: None,
+            notification_policy: None,
+            inherit_sync_window: true,
+            sync_window: None,
         });
     }
     let (runtime, started, release) = paused_runtime(root.path().to_path_buf(), config)?;
@@ -237,6 +253,10 @@ fn shutdown_cancels_the_active_job_and_acknowledges_queued_registration() -> Res
         interval_minutes: None,
         push: true,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
     });
     let (runtime, started, release) = paused_runtime(root.path().to_path_buf(), config)?;
     runtime.send(Command::Sync(vec![1]))?;
@@ -249,6 +269,10 @@ fn shutdown_cancels_the_active_job_and_acknowledges_queued_registration() -> Res
         name: String::new(),
         automatic: true,
         interval_minutes: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
         branch: None,
         pin_branch: false,
         cancellation: operation.clone(),

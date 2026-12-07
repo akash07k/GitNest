@@ -9,15 +9,17 @@ fn worker(root: PathBuf, mut config: Config) -> Result<(Worker, Receiver<Event>)
     for repository in &mut config.repositories {
         repository.path = config::resolve_path(&root, &repository.path)?;
     }
+    config.last_repository_id = config.last_repository_id.max(
+        config
+            .repositories
+            .iter()
+            .map(|repository| repository.id)
+            .max()
+            .unwrap_or(0),
+    );
     let (_sender, requests) = mpsc::sync_channel(32);
     let (events, receiver) = mpsc::channel();
-    let next_id = config
-        .repositories
-        .iter()
-        .map(|repository| repository.id)
-        .max()
-        .unwrap_or(0)
-        .checked_add(1);
+    let next_id = config.next_repository_id();
     let push_policies = SyncPolicyGate::from_config(&config);
     Ok((
         Worker {
@@ -25,6 +27,8 @@ fn worker(root: PathBuf, mut config: Config) -> Result<(Worker, Receiver<Event>)
             config,
             git: Git::discover()?,
             push_policies,
+            history: HistoryStore::unavailable(),
+            history_error: None,
             requests,
             events,
             cancellation: Cancellation::default(),
@@ -40,7 +44,14 @@ fn worker(root: PathBuf, mut config: Config) -> Result<(Worker, Receiver<Event>)
             active: HashMap::new(),
             jobs: HashMap::new(),
             deadlines: HashMap::new(),
+            clock_instant: Instant::now(),
+            clock_system: chrono::Local::now().timestamp(),
+            clock_offset: {
+                use chrono::Offset;
+                chrono::Local::now().offset().fix().local_minus_utc()
+            },
             successes: HashMap::new(),
+            last_status: HashMap::new(),
             next_id,
             sync_gate: None,
         },

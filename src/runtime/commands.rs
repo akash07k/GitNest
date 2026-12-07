@@ -1,13 +1,25 @@
 use super::{
-    Arc, Attempt, Cancellation, Command, Config, Context, Event, HashSet, Instant, Ordering,
-    PathBuf, Phase, RegistrationResult, RemoteBranches, Repository, Result, UpdateResult, Worker,
-    changed_deadlines, config, ensure, logging, thread, updates,
+    Arc, Attempt, Cancellation, Command, Config, Context, ErrorSource, Event, HashSet, Instant,
+    NotificationPolicy, Ordering, PathBuf, Phase, RegistrationResult, RemoteBranches, Repository,
+    Result, SyncWindow, SystemTime, UpdateResult, Worker, bail, changed_deadlines, config, ensure,
+    logging, thread, updates,
 };
 
 #[derive(Clone, Copy)]
 enum UpdateAction {
     Check,
     Install,
+}
+
+pub(super) struct NewRepository {
+    pub(super) path: PathBuf,
+    pub(super) name: String,
+    pub(super) attempt: Attempt,
+    pub(super) interval_minutes: Option<u64>,
+    pub(super) group: Option<String>,
+    pub(super) notification_policy: Option<NotificationPolicy>,
+    pub(super) inherit_sync_window: bool,
+    pub(super) sync_window: Option<SyncWindow>,
 }
 
 impl Worker {
@@ -45,12 +57,19 @@ impl Worker {
                     self.sync(id, Attempt::Manual);
                 }
             }
+            Command::Retry(_) | Command::SyncGroup(_) => {
+                bail!("retry and group synchronization must be queued asynchronously")
+            }
             Command::AddExisting {
                 path,
                 name,
                 automatic,
                 interval_minutes,
                 branch,
+                group,
+                notification_policy,
+                inherit_sync_window,
+                sync_window,
                 cancellation,
             } => {
                 self.registration(cancellation, move |worker, token| {
@@ -60,7 +79,16 @@ impl Worker {
                     } else {
                         Attempt::Manual
                     };
-                    let mut next = worker.with_repository(path, name, attempt, interval_minutes)?;
+                    let mut next = worker.with_repository(NewRepository {
+                        path,
+                        name,
+                        attempt,
+                        interval_minutes,
+                        group,
+                        notification_policy,
+                        inherit_sync_window,
+                        sync_window,
+                    })?;
                     let repository = next
                         .repositories
                         .last_mut()
@@ -97,6 +125,10 @@ impl Worker {
                 automatic,
                 interval_minutes,
                 branch,
+                group,
+                notification_policy,
+                inherit_sync_window,
+                sync_window,
                 pin_branch,
                 cancellation,
             } => {
@@ -108,7 +140,16 @@ impl Worker {
                     } else {
                         Attempt::Manual
                     };
-                    let mut next = worker.with_repository(path, name, attempt, interval_minutes)?;
+                    let mut next = worker.with_repository(NewRepository {
+                        path,
+                        name,
+                        attempt,
+                        interval_minutes,
+                        group,
+                        notification_policy,
+                        inherit_sync_window,
+                        sync_window,
+                    })?;
                     let repository = next.repositories.last_mut().context("new repository was not constructed")?;
                     log::info!("clone repository={} status=started path={}", repository.id, repository.path.display());
                     let events = worker.events.clone();
@@ -271,13 +312,17 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn with_repository(
-        &self,
-        path: PathBuf,
-        name: String,
-        attempt: Attempt,
-        interval_minutes: Option<u64>,
-    ) -> Result<Config> {
+    pub(super) fn with_repository(&self, new: NewRepository) -> Result<Config> {
+        let NewRepository {
+            path,
+            name,
+            attempt,
+            interval_minutes,
+            group,
+            notification_policy,
+            inherit_sync_window,
+            sync_window,
+        } = new;
         let id = self
             .next_id
             .context("repository identity range exhausted")?;
@@ -300,7 +345,12 @@ impl Worker {
             interval_minutes,
             push: true,
             branch: None,
+            group,
+            notification_policy,
+            inherit_sync_window,
+            sync_window,
         });
+        next.last_repository_id = id;
         next.validate(&self.root)?;
         Ok(next)
     }
@@ -347,7 +397,7 @@ impl Worker {
         self.emit(Event::RegistrationFinished { operation, result });
     }
 
-    pub(super) fn apply_saved(&mut self, next: Config) {
+    pub(super) fn apply_saved(&mut self, mut next: Config) {
         let removed: Vec<_> = self
             .config
             .repositories
@@ -361,20 +411,10 @@ impl Worker {
             .map(|repository| repository.id)
             .collect();
         let now = Instant::now();
-        let next_deadlines = changed_deadlines(&self.config, &next, &self.deadlines, now);
-        if let Some(id) = self.next_id
-            && next
-                .repositories
-                .iter()
-                .any(|repository| repository.id >= id)
-        {
-            self.next_id = next
-                .repositories
-                .iter()
-                .map(|repository| repository.id)
-                .max()
-                .and_then(|id| id.checked_add(1));
-        }
+        let next_deadlines =
+            changed_deadlines(&self.config, &next, &self.deadlines, now, SystemTime::now());
+        self.next_id = next.last_repository_id.checked_add(1);
+        next.normalize_repository_groups();
         self.push_policies.replace(&next);
         self.config = next;
         self.successes.retain(|id, _| {
@@ -384,10 +424,22 @@ impl Worker {
                 .any(|repository| repository.id == *id)
         });
         self.deadlines = next_deadlines;
+        let removed_any = !removed.is_empty();
         self.emit(Event::ConfigChanged(self.config.clone()));
         self.emit_schedules();
         for id in removed {
             self.emit(Event::Schedule { id, next_due: None });
+        }
+        if removed_any {
+            if let Err(error) = self.history.retain_repositories(&self.config.repositories) {
+                let message = format!("pruning synchronization history failed: {error:#}");
+                log::error!("{message}");
+                self.emit(Event::Error {
+                    source: ErrorSource::Logging,
+                    message,
+                });
+            }
+            self.emit(Event::HistorySnapshot(self.history.records().to_vec()));
         }
     }
 }

@@ -1,9 +1,12 @@
 use super::{
     Arc, AtomicBool, AtomicUsize, Attempt, Cancellation, Command, Config, ErrorSource, Event, Git,
-    HashMap, HashSet, Instant, JoinHandle, Mutex, Ordering, Outcome, PROGRESS_QUEUE_CAPACITY,
-    PathBuf, Phase, Receiver, RecvTimeoutError, RegistrationResult, Result, Status, SyncPolicy,
-    SyncPolicyGate, SystemTime, VecDeque, canonical_key, ensure, logging, mpsc, thread,
+    HashMap, HashSet, HistoryOrigin, HistoryRecord, HistoryStore, Instant, JoinHandle, Mutex,
+    Ordering, Outcome, PROGRESS_QUEUE_CAPACITY, PathBuf, Phase, QueueResult, Receiver,
+    RecvTimeoutError, RegistrationResult, Result, Status, SyncPolicy, SyncPolicyGate, SystemTime,
+    VecDeque, canonical_key, deferred_deadline, ensure, logging, mpsc, thread,
 };
+
+mod completions;
 
 #[derive(Debug)]
 pub(super) enum Request {
@@ -16,6 +19,8 @@ pub(super) struct Worker {
     pub(super) config: Config,
     pub(super) git: Git,
     pub(super) push_policies: SyncPolicyGate,
+    pub(super) history: HistoryStore,
+    pub(super) history_error: Option<String>,
     pub(super) requests: Receiver<Request>,
     pub(super) events: mpsc::Sender<Event>,
     pub(super) cancellation: Cancellation,
@@ -31,7 +36,11 @@ pub(super) struct Worker {
     pub(super) active: HashMap<u64, ActiveSync>,
     pub(super) jobs: HashMap<u64, JoinHandle<()>>,
     pub(super) deadlines: HashMap<u64, Instant>,
+    pub(super) clock_instant: Instant,
+    pub(super) clock_system: i64,
+    pub(super) clock_offset: i32,
     pub(super) successes: HashMap<u64, SystemTime>,
+    pub(super) last_status: HashMap<u64, Status>,
     pub(super) next_id: Option<u64>,
     #[cfg(test)]
     pub(super) sync_gate: Option<SyncGate>,
@@ -68,8 +77,16 @@ pub(super) struct SyncGate {
 impl Worker {
     pub(super) fn run(mut self) {
         let (completed_sender, completed) = mpsc::sync_channel(PROGRESS_QUEUE_CAPACITY);
+        self.emit(Event::HistorySnapshot(self.history.records().to_vec()));
+        if let Some(message) = self.history_error.take() {
+            self.emit(Event::Error {
+                source: ErrorSource::Logging,
+                message,
+            });
+        }
         self.reschedule();
         while !self.stopping.load(Ordering::Acquire) {
+            self.recheck_clock();
             self.queue_due();
             self.dispatch(&completed_sender);
             self.drain_completions(&completed);
@@ -100,7 +117,10 @@ impl Worker {
                 Some(Request::Shutdown) => break,
                 Some(Request::Command(command, cancellation)) => {
                     let command = *command;
-                    if matches!(command, Command::Sync(_)) {
+                    if matches!(
+                        command,
+                        Command::Sync(_) | Command::Retry(_) | Command::SyncGroup(_)
+                    ) {
                         if let Err(error) = self.handle_async(command) {
                             self.error(ErrorSource::Operation, &error);
                         }
@@ -176,28 +196,84 @@ impl Worker {
     }
 
     pub(super) fn handle_async(&mut self, command: Command) -> Result<()> {
-        let Command::Sync(ids) = command else {
-            return self.handle(command);
+        let (ids, label) = match command {
+            Command::Sync(ids) => (ids, "Synchronization".to_owned()),
+            Command::Retry(ids) => (ids, "Retry".to_owned()),
+            Command::SyncGroup(group) => {
+                let label = group.clone().unwrap_or_else(|| "Ungrouped".to_owned());
+                let ids: Vec<_> = self
+                    .config
+                    .repositories
+                    .iter()
+                    .filter(|repository| match (&group, &repository.group) {
+                        (None, None) => true,
+                        (Some(group), Some(candidate)) => candidate.eq_ignore_ascii_case(group),
+                        _ => false,
+                    })
+                    .map(|repository| repository.id)
+                    .collect();
+                if ids.is_empty() {
+                    self.emit(Event::ActionAcknowledged(format!(
+                        "No repositories belong to the group {label}."
+                    )));
+                    return Ok(());
+                }
+                (ids, format!("Group {label} synchronization"))
+            }
+            command => return self.handle(command),
         };
+        let retry = label == "Retry";
         let selected: HashSet<_> = ids.iter().copied().collect();
-        ensure!(
-            selected.iter().all(|id| self
-                .config
-                .repositories
-                .iter()
-                .any(|repository| repository.id == *id)),
-            "selected repository is no longer registered"
-        );
+        if retry && ids.is_empty() {
+            self.emit(Event::ActionAcknowledged(
+                "Retry has no selected repositories.".into(),
+            ));
+            return Ok(());
+        }
+        if !retry {
+            ensure!(
+                selected.iter().all(|id| self
+                    .config
+                    .repositories
+                    .iter()
+                    .any(|repository| repository.id == *id)),
+                "selected repository is no longer registered"
+            );
+        }
         let ids: Vec<_> = self
             .config
             .repositories
             .iter()
             .filter(|repository| selected.is_empty() || selected.contains(&repository.id))
+            .filter(|repository| {
+                !retry
+                    || self.last_status.get(&repository.id).is_some_and(|status| {
+                        matches!(
+                            status,
+                            Status::Failed | Status::Missing | Status::Partial | Status::Skipped
+                        )
+                    })
+            })
             .map(|repository| repository.id)
             .collect();
-        for id in ids {
-            self.queue_sync(id, Attempt::Manual);
+        if ids.is_empty() {
+            self.emit(Event::ActionAcknowledged(format!(
+                "{label} did not find an eligible repository."
+            )));
+            return Ok(());
         }
+        let not_eligible = selected.len().saturating_sub(ids.len());
+        let mut queued = 0;
+        let mut already_active = 0;
+        for id in ids {
+            match self.queue_sync_state(id, Attempt::Manual) {
+                QueueResult::Queued => queued += 1,
+                QueueResult::Active | QueueResult::AlreadyQueued => already_active += 1,
+            }
+        }
+        self.emit(Event::ActionAcknowledged(format!(
+            "{label}: {queued} queued; {already_active} already active or queued; {not_eligible} not eligible."
+        )));
         Ok(())
     }
 
@@ -215,6 +291,9 @@ impl Worker {
             .map(|repository| repository.id)
             .collect();
         for id in due {
+            if self.defer_outside_window(id) {
+                continue;
+            }
             if self.queue_sync(id, Attempt::Automatic) {
                 self.deadlines.remove(&id);
             }
@@ -222,8 +301,12 @@ impl Worker {
     }
 
     pub(super) fn queue_sync(&mut self, id: u64, attempt: Attempt) -> bool {
+        matches!(self.queue_sync_state(id, attempt), QueueResult::Queued)
+    }
+
+    fn queue_sync_state(&mut self, id: u64, attempt: Attempt) -> QueueResult {
         if self.active.contains_key(&id) {
-            return false;
+            return QueueResult::Active;
         }
         if self.queued_ids.contains(&id) {
             if matches!(attempt, Attempt::Manual)
@@ -234,7 +317,7 @@ impl Worker {
             {
                 *queued = Attempt::Manual;
             }
-            return false;
+            return QueueResult::AlreadyQueued;
         }
         self.queued_ids.insert(id);
         self.queued.push_back((id, attempt));
@@ -257,7 +340,7 @@ impl Worker {
         if !self.busy.swap(true, Ordering::AcqRel) {
             self.emit(Event::Busy { active: true });
         }
-        true
+        QueueResult::Queued
     }
 
     pub(super) fn dispatch(&mut self, completed: &mpsc::SyncSender<SyncUpdate>) {
@@ -303,6 +386,16 @@ impl Worker {
             if matches!(attempt, Attempt::Automatic)
                 && self.config.effective_interval(&repository).is_none()
             {
+                self.emit(Event::QueueWithdrawn {
+                    id,
+                    reason:
+                        "Automatic synchronization was disabled before this queued attempt started."
+                            .into(),
+                });
+                self.refresh_activity();
+                continue;
+            }
+            if matches!(attempt, Attempt::Automatic) && self.defer_outside_window(id) {
                 self.refresh_activity();
                 continue;
             }
@@ -380,6 +473,11 @@ impl Worker {
                         outcome: Outcome {
                             status: Status::Failed,
                             message: format!("starting synchronization thread: {error}"),
+                            failure: Some(crate::git::FailureDetail {
+                                category: crate::git::FailureCategory::Other,
+                                action: crate::git::FailureCategory::Other.action().to_owned(),
+                                technical: format!("starting synchronization thread: {error}"),
+                            }),
                             branch: None,
                             upstream: None,
                             push_target: None,
@@ -396,72 +494,50 @@ impl Worker {
         }
     }
 
-    pub(super) fn drain_completions(&mut self, completed: &Receiver<SyncUpdate>) {
-        while let Ok(update) = completed.try_recv() {
-            match update {
-                SyncUpdate::Transfer {
-                    id,
-                    detail,
-                    automatic,
-                } => self.emit(Event::Transfer {
-                    id,
-                    detail,
-                    automatic,
-                }),
-                SyncUpdate::Complete(result) => self.complete_sync(result),
-            }
-        }
-    }
-
-    pub(super) fn complete_sync(&mut self, completed: SyncComplete) {
-        self.active.remove(&completed.id);
-        self.active_cancellations
-            .lock()
-            .expect("active cancellation map poisoned")
-            .remove(&completed.id);
-        if let Some(job) = self.jobs.remove(&completed.id) {
-            let _ = job.join();
-        }
-        let repository = self
+    fn defer_outside_window(&mut self, id: u64) -> bool {
+        let Some(repository) = self
             .config
             .repositories
             .iter()
-            .find(|repository| repository.id == completed.id);
-        let mut outcome = completed.outcome;
-        if let Some(success) = outcome.last_success {
-            self.successes.insert(completed.id, success);
-        } else {
-            outcome.last_success = self.successes.get(&completed.id).copied();
-        }
-        if let Some(repository) = repository
-            && let Some(interval) = self.config.effective_interval(repository)
-            && let Some(deadline) = Instant::now().checked_add(interval)
-        {
-            self.deadlines.insert(completed.id, deadline);
-        }
-        let automatic = completed.attempt.is_automatic();
-        Self::log_sync(completed.id, completed.attempt, &outcome);
-        self.emit(Event::Status {
-            id: completed.id,
-            outcome,
-            automatic,
+            .find(|repository| repository.id == id)
+        else {
+            return false;
+        };
+        let Some((deadline, next_due)) =
+            deferred_deadline(&self.config, repository, Instant::now(), SystemTime::now())
+        else {
+            return false;
+        };
+        self.deadlines.insert(id, deadline);
+        self.emit(Event::Deferred {
+            id,
+            next_due,
+            reason: "Automatic synchronization is outside the allowed sync window.".into(),
         });
-        self.emit_schedule(completed.id);
-        self.refresh_activity();
+        true
     }
 
-    pub(super) fn refresh_activity(&self) {
-        let serial = self
-            .current
-            .lock()
-            .expect("active operation slot poisoned")
-            .is_some();
-        let count = self.queued.len() + self.active.len() + usize::from(serial);
-        self.pending.store(count, Ordering::Release);
-        let active = count > 0;
-        if self.busy.swap(active, Ordering::AcqRel) != active {
-            self.emit(Event::Busy { active });
+    fn recheck_clock(&mut self) {
+        use chrono::Offset;
+
+        let now = Instant::now();
+        let local = chrono::Local::now();
+        let system = local.timestamp();
+        let offset = local.offset().fix().local_minus_utc();
+        let monotonic_delta =
+            i64::try_from(now.duration_since(self.clock_instant).as_secs()).unwrap_or(i64::MAX);
+        let system_delta = system.saturating_sub(self.clock_system);
+        if offset != self.clock_offset
+            || system_delta
+                .unsigned_abs()
+                .abs_diff(monotonic_delta.unsigned_abs())
+                > 90
+        {
+            self.reschedule();
         }
+        self.clock_instant = now;
+        self.clock_system = system;
+        self.clock_offset = offset;
     }
 
     pub(super) fn activate(&mut self, cancellation: Cancellation) {

@@ -25,6 +25,10 @@ fn cancelled_clone_and_successful_clone_with_failed_registration_preserve_paths(
         automatic: true,
         interval_minutes: None,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
         pin_branch: false,
         cancellation: operation.clone(),
     };
@@ -153,6 +157,10 @@ fn branch_lookup_and_explicit_clone_register_the_selected_branch() -> Result<()>
         automatic: false,
         interval_minutes: None,
         branch: Some("feature/topic".into()),
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
         pin_branch: true,
         cancellation: operation.clone(),
     })?;
@@ -239,7 +247,16 @@ fn registration_cancel_at_atomic_commit_prevents_late_persistence_and_addition()
     let operation = Cancellation::new();
     worker.registration(operation.clone(), |worker, token| {
         let path = worker.git.worktree(&path, token)?;
-        let next = worker.with_repository(path, String::new(), Attempt::Automatic, None)?;
+        let next = worker.with_repository(NewRepository {
+            path,
+            name: String::new(),
+            attempt: Attempt::Automatic,
+            interval_minutes: None,
+            group: None,
+            notification_policy: None,
+            inherit_sync_window: true,
+            sync_window: None,
+        })?;
         let id = next
             .repositories
             .last()
@@ -282,6 +299,10 @@ fn empty_registration_names_default_for_existing_folders_and_clones() -> Result<
         automatic: false,
         interval_minutes: None,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
         cancellation: operation.clone(),
     })?;
     assert!(
@@ -304,6 +325,10 @@ fn empty_registration_names_default_for_existing_folders_and_clones() -> Result<
         automatic: false,
         interval_minutes: None,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
         pin_branch: false,
         cancellation: clone_operation.clone(),
     })?;
