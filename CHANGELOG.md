@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.2.0
+
+- Added persistent, bounded, redacted synchronization history with filters and
+  copyable diagnostics.
+- Added retry, group sync, Open Folder, Copy Diagnostics, and Open Logs quick
+  actions.
+- Added optional repository groups, a Group column/filter, and group-aware sync.
+- Added tray count summaries for registered, syncing, queued, and attention
+  repositories.
+- Added global and per-repository notification policies and kept legacy 0.1
+  preferences compatible.
+- Added stable failure categories, suggested next actions, and richer details.
+- Added global and per-repository weekday sync windows, including overnight
+  local-time ranges and automatic deferral.
+- Guarded concurrent remote branch changes with an expected-OID push lease.
+- Expanded native UI and UI Automation coverage for 0.2 workflows.
+
 ## 0.1.1
 
 - Show release notes in the manual update dialog.

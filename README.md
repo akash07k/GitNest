@@ -20,7 +20,11 @@ committing, branching, and authentication to installed Git.
 - Keep GitHub repositories current in the background on a predictable schedule.
 - Push existing local commits through Git's configured destination while
   protecting unsafe or ambiguous push configurations.
-- Choose which repositories use automatic synchronization and two-way sync.
+- Group repositories, filter by group, and synchronize a group in one action.
+- Schedule automatic synchronization inside selected local-time windows.
+- Choose global and per-repository notification policies.
+- Review bounded synchronization history, retry attention states, and copy
+  redacted diagnostics.
 - Use an installable app or a portable build that keeps its data beside the
   executable.
 
@@ -44,12 +48,24 @@ committing, branching, and authentication to installed Git.
   branches.
 - **Parallel processing** for up to 64 repositories, 16 by default. Linked
   worktrees that share one Git repository run serially.
+- **Repository groups** with one optional group per repository, list filtering,
+  and **Sync Current Group**.
+- **Retry and quick actions** for failed, missing, partial, or skipped results,
+  including Open Folder, Copy Diagnostics, and Open Logs.
+- **Synchronization history** with the latest 100 attempts per repository,
+  historical group snapshots, filters, and copyable details.
+- **Sync windows** with global or per-repository local-time weekday ranges,
+  including overnight windows. Manual actions always run immediately.
+- **Notification policies** with All results, Attention only, and Off choices,
+  globally and per repository.
+- **Richer failure details** with stable categories, suggested next actions,
+  and bounded credential-redacted diagnostics.
 - **Repository management** with search, status filters, per-repository details,
   copy-to-clipboard actions, and Explorer shortcuts.
 - **Native accessibility** with Windows controls, keyboard navigation, and UI
   Automation notifications.
-- **Tray operation** with global hotkey restore, automatic startup support, and
-  single-instance handling.
+- **Tray operation** with total/syncing/queued/attention summaries, global
+  hotkey restore, automatic startup support, and single-instance handling.
 - **Self-updating releases** for both installed and Velopack portable builds.
 - **Bounded local diagnostics** with rotating logs and credential redaction.
 
@@ -62,7 +78,7 @@ Download either release asset from
 - **`GitNest-stable-Portable.zip`** runs without installation from a writable
   folder.
 
-GitNest 0.1.1 targets Windows 11 x64.
+GitNest 0.2.0 targets Windows 11 x64.
 [Git for Windows](https://gitforwindows.org/) must be installed and available on
 `PATH`. Release builds are currently unsigned, so Windows SmartScreen may show a
 warning on first use.
@@ -74,8 +90,8 @@ warning on first use.
 2. Install GitNest, or extract the portable ZIP into a writable folder.
 3. Start GitNest and choose **File > Add Repository**.
 4. Register an existing local Git repository, or clone a GitHub HTTPS/SSH URL.
-5. Optionally load branches, set a custom schedule, and review the two-way sync
-   setting.
+5. Optionally load branches, choose a group, set a schedule/window and
+   notification policy, and review the two-way sync setting.
 6. Select the repository and use **Sync Selected**, or let its schedule run in
    the tray.
 
@@ -119,6 +135,12 @@ global interval in Preferences and repository-specific schedules in Properties.
 Manual synchronization remains available when automatic synchronization is
 disabled.
 
+Optional sync windows limit only automatic synchronization. Select allowed
+weekdays plus start/end times in Preferences, or inherit, disable, or override
+that window in Properties. Overnight ranges use the start day's weekday. Active
+jobs finish when a window closes; newly due automatic jobs wait for the next
+opening. Manual Sync and Retry do not wait for a window.
+
 Two-way synchronization is enabled by default:
 
 - Pulls fast-forwardable incoming commits.
@@ -139,9 +161,44 @@ Examples include dirty worktrees with incoming changes, divergent history,
 missing destination branches, interrupted Git operations, and conflicting push
 configuration.
 
+### Groups, retry, and history
+
+Assign one optional group to a repository from Add or Properties. The list and
+group filter use the same normalized group membership. **Sync Current Group**
+queues the repositories in the selected named or Ungrouped filter without
+duplicating work that is already active or queued.
+
+**Retry Needs Attention** retries selected repositories whose latest terminal
+state is Failed, Missing folder, Partially synced, or Skipped. Retry bypasses
+automatic-sync windows. Open the repository list context menu for Sync,
+Properties, Open Folder, Copy, Copy Path, Copy Diagnostics, Open Logs, and
+Remove.
+
+**Help > Synchronization History** shows a bounded, read-only history with
+repository, group, status, origin, branch, duration, and diagnostic filters.
+Open it while a repository is selected to filter to that repository initially.
+Repository details show the latest failure category and next-action hint.
+Copy Diagnostics works with the selected row or history record.
+
+### Notifications and accessibility
+
+Preferences defines the global automatic-result policy, and Properties can
+override it for one repository:
+
+- **All results** announces and may display successful or attention results.
+- **Attention only** announces failures, skipped/partial work, missing folders,
+  and blocked incoming changes.
+- **Off** suppresses unsolicited automatic tray balloons. Manual commands and
+  important foreground UI Automation feedback remain available.
+
+The tray tooltip and disabled summary item report all registered repositories,
+including those hidden by the current list filter. Native controls, keyboard
+focus, and UI Automation notifications cover user-triggered actions, terminal
+sync outcomes, history, groups, retry, deferral, and update results.
+
 ## Supported repositories
 
-GitNest 0.1.1 supports GitHub.com repositories accessed through:
+GitNest 0.2.0 supports GitHub.com repositories accessed through:
 
 - credential-free `https://github.com/OWNER/REPOSITORY` URLs
 - `git@github.com:OWNER/REPOSITORY` SSH URLs
@@ -158,7 +215,10 @@ Automatic update checks are enabled by default and can be disabled in
 Preferences. **Help > Check for Updates** always checks manually.
 
 Installed settings are stored under `%LOCALAPPDATA%\GitNest`. Portable settings
-and logs remain beside the portable application.
+and logs remain beside the portable application. `config.toml` contains
+preferences and repository definitions; `history.toml` contains at most 100
+redacted records per current repository. History load or save failures are
+reported without blocking startup or synchronization.
 
 ## Keyboard shortcuts
 
@@ -172,6 +232,7 @@ and logs remain beside the portable application.
 | Sync selected | Ctrl+R |
 | Sync all | Ctrl+Shift+R |
 | Properties | Enter, Alt+Enter, or double-click |
+| History | Help menu > Synchronization History |
 | Remove selected | Delete in the repository list |
 | Select all rows | Ctrl+A in the repository list |
 | Context menu | Shift+F10 or Application key |
@@ -187,7 +248,14 @@ accessibility controls and UI Automation notifications.
 - **Authentication fails:** test the repository with installed Git first.
   GitNest uses the same credential helper and SSH configuration.
 - **A scheduled sync has no update notification:** check Windows notification
-  settings and Do Not Disturb.
+  settings and Do Not Disturb, then review global and repository notification
+  policies.
+- **Automatic sync waits:** review the selected global or repository sync
+  window. Details show the next allowed attempt; manual Sync and Retry bypass
+  the window.
+- **A failure needs investigation:** open the repository details or History,
+  then choose Copy Diagnostics. Raw command output and credentials are not
+  persisted.
 - **A log is needed:** choose **Help > Open Logs**.
 
 Removing a repository from GitNest does not delete its local files or Git

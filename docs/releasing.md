@@ -33,6 +33,19 @@ Do not reuse an already-published Cargo version. Move completed entries from
 
 ```powershell
 .\build.bat verify
+.\build.bat release
+.\build.bat installer
+```
+
+Before producing the release, run the interactive native UI and UIA tests in
+`docs/development.md`. They must run serially in an unlocked interactive Windows
+session. Record `build.bat verify`, release build, Velopack packaging, native UI,
+accessibility, focused 0.2 UIA, and instance replacement results in the release
+review.
+
+Only after local validation, publish with:
+
+```powershell
 .\packaging\pack.ps1 -Publish
 ```
 

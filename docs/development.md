@@ -102,9 +102,25 @@ different executable path prompts, gracefully exits the old instance, and starts
 the replacement, including when the old copy has a modal dialog open. This is
 useful when testing a development build beside an installed release.
 
-`.\tests\branch_uia.ps1` verifies the end-to-end UI Automation notifications for
-branch loading, queued synchronization, and a manual update check. Run it with
-the compiled `uia_notifications` test executable as `-Listener`.
+The 0.2 native smoke also verifies group/filter controls, retry and group-sync
+buttons, and the complete History dialog.
+
+Run accessibility proofs from PowerShell 7 so the desktop cue dependency and
+native UI Automation remain available:
+
+```powershell
+$listener = Get-ChildItem .\target\debug\build\gitnest\*\out\uia_notifications-*.exe |
+    Select-Object -First 1 -ExpandProperty FullName
+.\tests\accessibility_ui.ps1 -Listener $listener -WithRepository
+.\tests\branch_uia.ps1 -Listener $listener
+.\tests\instance_replace.ps1
+```
+
+`accessibility_ui.ps1` verifies foreground UIA delivery/suppression, clipboard
+paths, 0.2 notification/window persistence, modal protection, and exit focus.
+`branch_uia.ps1` verifies branch loading, History, group sync, retry, queued
+sync, and manual update outcomes with the real UIA event source. Run each script
+serially because both reserve native controls and a global test hotkey.
 
 These tests require an interactive Windows session. They create isolated
 configuration roots and use a reserved hotkey, but should still not run while
@@ -114,11 +130,12 @@ play start/end audio cues.
 ## Architecture
 
 - `src\git\`: guarded Git process execution, repository access, synchronization,
-  destination pinning, and safety tests.
+  destination pinning, expected-OID push leases, and safety tests.
+- `src\history.rs`: bounded redaction, retention, and atomic history storage.
 - `src\runtime\`: public API, bounded coordinator, command handling, scheduling,
-  and focused runtime tests.
+  sync-window deferral, retries, group actions, and focused runtime tests.
 - `src\ui\app\`: construction, bindings, list state, commands, runtime events,
-  repository dialogs, preferences, and UI helpers/tests.
+  repository dialogs, preferences, History, tray summary, and UI helpers/tests.
 - `src\updates.rs`: Velopack locator, GitHub Releases update checks, download,
   and storage-root selection.
 - `src\windows\`: typed Windows APIs for hotkeys, startup, foreground restore,
