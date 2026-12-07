@@ -13,9 +13,6 @@ $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $Listener = (Resolve-Path -LiteralPath $Listener).Path
 $null = Get-Command winapp -ErrorAction Stop
-if (Get-Process -Name gitnest -ErrorAction SilentlyContinue) {
-    throw 'Close other GitNest instances before running this isolated test.'
-}
 $work = Join-Path ([IO.Path]::GetTempPath()) ('gitnest-accessibility-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
 $env:WINAPP_UI_WORKFLOW_ID = 'gitnest-accessibility-' + [guid]::NewGuid().ToString('N')
@@ -97,6 +94,7 @@ try {
 automatic = true
 interval_minutes = 1
 startup = false
+hotkey = "Ctrl+Alt+Shift+F24"
 
 [[repositories]]
 id = 1
@@ -109,6 +107,7 @@ automatic = true
 [settings]
 automatic = false
 startup = false
+hotkey = "Ctrl+Alt+Shift+F24"
 
 [[repositories]]
 id = 1
@@ -127,6 +126,13 @@ path = "missing-two"
 automatic = false
 '@ | Add-Content -LiteralPath (Join-Path $work 'config.toml') -Encoding utf8
         }
+    } else {
+        @'
+[settings]
+automatic = false
+startup = false
+hotkey = "Ctrl+Alt+Shift+F24"
+'@ | Set-Content -LiteralPath (Join-Path $work 'config.toml') -Encoding utf8
     }
     $app = Start-Process -FilePath (Join-Path $work 'gitnest.exe') -ArgumentList '--ui-test' -PassThru `
         -NoNewWindow -RedirectStandardOutput (Join-Path $work 'app-out.txt') `
@@ -341,15 +347,36 @@ automatic = false
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+alt+x', '--via', 'send-input', '-a', "$($app.Id)")
     $stillOpen = Invoke-Ui -Arguments @('ui', 'search', 'Enable automatic synchronization', '-a', "$($app.Id)")
     if ($stillOpen.matchCount -ne 1 -or $app.HasExited) { throw 'Exit shortcut interrupted Preferences.' }
-    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Announce successful automatic synchronization', '--action',
-        'toggle-on', '-a', "$($app.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'focus', 'Automatic sync notifications',
+        '-a', "$($app.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'home down', '--via', 'send-input',
+        '-a', "$($app.Id)")
+    $notification = Invoke-Ui -Arguments @('ui', 'get-value',
+        'Automatic sync notifications', '-a', "$($app.Id)")
+    if ($notification.text -ne 'All results') {
+        throw "The global notification policy did not select All results: $($notification.text)"
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'focus', 'Automatic sync window',
+        '-a', "$($app.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'down', '--via', 'send-input',
+        '-a', "$($app.Id)")
+    $window = Invoke-Ui -Arguments @('ui', 'get-value', 'Automatic sync window',
+        '-a', "$($app.Id)")
+    if ($window.text -ne 'Use sync window') {
+        throw "The global sync window mode was not selected: $($window.text)"
+    }
     $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Save', '--type', 'Button', '-a', "$($app.Id)")
     $wait.Restart()
     do {
-        if ((Get-Content -LiteralPath (Join-Path $work 'config.toml') -Raw) -match 'announce_automatic_success = true') { break }
+        $saved = Get-Content -LiteralPath (Join-Path $work 'config.toml') -Raw
+        if ($saved -match 'notification_policy = "all"' -and
+            $saved -match 'start_minute = 540' -and
+            $saved -match 'end_minute = 1020') { break }
         Start-Sleep -Milliseconds 100
     } while ($wait.ElapsedMilliseconds -lt 5000)
-    if ($wait.ElapsedMilliseconds -ge 5000) { throw 'The announcement preference was not saved.' }
+    if ($wait.ElapsedMilliseconds -ge 5000) {
+        throw 'The notification policy and sync window were not saved.'
+    }
     $null = Invoke-Ui -Arguments @('ui', 'wait-for', 'Search repositories', '-a', "$($app.Id)", '--timeout', '5000')
     $null = Invoke-Ui -Arguments @('ui', 'focus', '-a', "$($app.Id)")
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+alt+x', '--via', 'send-input', '-a', "$($app.Id)")

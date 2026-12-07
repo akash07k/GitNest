@@ -31,10 +31,12 @@ function Invoke-Ui {
 
 function Assert-Element {
     param([string]$Name, [string]$Type)
-    $ready = Invoke-Ui -Arguments @('ui', 'wait-for', $Name, '--type', $Type,
-        '-a', "$($process.Id)", '--timeout', '5000')
+    $typeArguments = if ($Type) { @('--type', $Type) } else { @() }
+    $ready = Invoke-Ui -Arguments (@('ui', 'wait-for', $Name) + $typeArguments + @(
+        '-a', "$($process.Id)", '--timeout', '5000'))
     if (-not $ready.found) { throw "Accessible $Type '$Name' did not appear." }
-    $result = Invoke-Ui -Arguments @('ui', 'search', $Name, '--type', $Type, '-a', "$($process.Id)")
+    $result = Invoke-Ui -Arguments (@('ui', 'search', $Name) + $typeArguments + @(
+        '-a', "$($process.Id)"))
     if ($result.matchCount -ne 1) {
         throw "Expected one accessible $Type named '$Name'; found $($result.matchCount)."
     }
@@ -53,7 +55,10 @@ try {
     $watch.Stop()
     Assert-Element 'Search repositories' 'Edit'
     Assert-Element 'Status filter' 'ComboBox'
-    foreach ($column in @('Repository', 'Status', 'Branch', 'Schedule', 'Last Success', 'Path')) {
+    Assert-Element 'Repository group filter' 'ComboBox'
+    Assert-Element 'Sync Current Group' 'Button'
+    Assert-Element 'Retry Needs Attention' 'Button'
+    foreach ($column in @('Repository', 'Group', 'Status', 'Branch', 'Schedule', 'Last Success', 'Path')) {
         Assert-Element $column 'HeaderItem'
     }
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'alt+f4',
@@ -78,6 +83,9 @@ try {
     Assert-Element 'Existing Folder' 'TabItem'
     Assert-Element 'Clone from GitHub' 'TabItem'
     Assert-Element 'Branch' 'ComboBox'
+    Assert-Element 'Group' 'ComboBox'
+    Assert-Element 'Automatic sync window' 'ComboBox'
+    Assert-Element 'Automatic sync notifications' 'ComboBox'
     Assert-Element 'Load local branches' 'Button'
     $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Cancel', '-a', "$($process.Id)")
     $closed = [Diagnostics.Stopwatch]::StartNew()
@@ -88,6 +96,28 @@ try {
     } while ($closed.ElapsedMilliseconds -lt 5000)
     if (@($tree.windows).Count -ne 1 -or $tree.windows[0].title -ne 'GitNest') {
         throw 'Cancel did not close the idle Add dialog.'
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Help', '--type', 'MenuItem',
+        '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Synchronization History...',
+        '--type', 'MenuItem', '-a', "$($process.Id)")
+    Assert-Element 'History repository filter' 'ComboBox'
+    Assert-Element 'History group filter' 'ComboBox'
+    Assert-Element 'History status filter' 'ComboBox'
+    Assert-Element 'History origin filter' 'ComboBox'
+    Assert-Element 'Synchronization history records' 'List'
+    Assert-Element 'Selected history record details' ''
+    Assert-Element 'Copy diagnostics' 'Button'
+    $windows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($process.Id)")
+    $historyDialog = $windows | Where-Object { $_.title -eq 'Synchronization History' } |
+        Select-Object -First 1
+    if (-not $historyDialog) { throw 'The Synchronization History dialog was not discoverable.' }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Close', '--type', 'Button',
+        '-w', "$($historyDialog.hwnd)")
+    $historyClosed = Invoke-Ui -Arguments @('ui', 'wait-for', 'Search repositories',
+        '--type', 'Edit', '-a', "$($process.Id)", '--timeout', '5000')
+    if (-not $historyClosed.found) {
+        throw 'Close did not return from Synchronization History to the main window.'
     }
     $process.Refresh()
     $cpu = $process.TotalProcessorTime.TotalSeconds

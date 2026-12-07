@@ -40,7 +40,25 @@ automatic = false
 automatic_updates = false
 startup = false
 hotkey = "Ctrl+Alt+Shift+F24"
+
+[[repositories]]
+id = 1
+name = "Missing Fixture"
+path = "missing"
+automatic = false
+group = "Work"
 '@ | Set-Content -LiteralPath (Join-Path $appFolder 'config.toml') -Encoding utf8
+    @'
+[[records]]
+repository_id = 1
+repository_name = "Missing Fixture"
+group = "Work"
+attempted_at = 1700000000
+automatic = false
+status = "Missing folder"
+message = "repository folder is missing"
+duration_ms = 1
+'@ | Set-Content -LiteralPath (Join-Path $appFolder 'history.toml') -Encoding utf8
     & git -C $repository init -b main
     & git -C $repository config user.name 'GitNest Test'
     & git -C $repository config user.email 'test@example.invalid'
@@ -81,6 +99,9 @@ hotkey = "Ctrl+Alt+Shift+F24"
         'ui', 'send-keys', $repository, '--verbatim', '--target', 'Local folder',
         '--via', 'send-input', '-a', "$($app.Id)"
     )
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'set-value', 'Group', 'Work', '--type', 'Edit', '-a', "$($app.Id)"
+    )
     $windows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($app.Id)")
     $repositoryDialog = $windows | Where-Object { $_.title -eq 'Add Repository' } |
         Select-Object -First 1
@@ -102,6 +123,51 @@ hotkey = "Ctrl+Alt+Shift+F24"
         'ui', 'wait-for', 'repository', '--type', 'ListItem', '-a', "$($app.Id)", '--timeout', '15000'
     )
     if (-not $registered.found) { throw 'The local repository was not registered.' }
+
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'click', 'Missing Fixture', '--type', 'ListItem', '-a', "$($app.Id)"
+    )
+    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.history'
+    $env:GITNEST_UIA_TEST_TEXT = '1 history records shown.'
+    $historyOutput = Join-Path $work 'history-out.txt'
+    $historyError = Join-Path $work 'history-err.txt'
+    $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
+        -PassThru -NoNewWindow -RedirectStandardOutput $historyOutput `
+        -RedirectStandardError $historyError
+    $wait.Restart()
+    do {
+        if ($listenerProcess.HasExited) { throw 'The history listener exited before subscribing.' }
+        if ((Test-Path -LiteralPath $historyOutput) -and
+            ((Get-Content -LiteralPath $historyOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($wait.ElapsedMilliseconds -lt 10000)
+    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The history listener did not become ready.' }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'send-keys', 'alt+h', '--via', 'send-input', '-a', "$($app.Id)"
+    )
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Synchronization History...', '--type', 'MenuItem', '-a', "$($app.Id)"
+    )
+    if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
+        throw "History-open UIA notification was not delivered:`n$(Get-Content -LiteralPath $historyOutput -Raw)`n$(Get-Content -LiteralPath $historyError -Raw)"
+    }
+    $historyWindows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($app.Id)")
+    $historyDialog = $historyWindows | Where-Object { $_.title -eq 'Synchronization History' } |
+        Select-Object -First 1
+    if (-not $historyDialog) { throw 'The Synchronization History window was not discoverable.' }
+    $recordDetails = Invoke-Ui -Arguments @(
+        'ui', 'get-value', 'Selected history record details',
+        '-w', "$($historyDialog.hwnd)"
+    )
+    if (-not $recordDetails.text.Contains("Repository: Missing Fixture")) {
+        throw 'The persisted history record details were not shown.'
+    }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Close', '--type', 'Button', '-w', "$($historyDialog.hwnd)"
+    )
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'click', 'repository', '--type', 'ListItem', '-a', "$($app.Id)"
+    )
 
     $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.sync'
     $env:GITNEST_UIA_TEST_TEXT = 'Queued repository for synchronization.'
@@ -125,6 +191,85 @@ hotkey = "Ctrl+Alt+Shift+F24"
         throw "Queued sync UIA notification was not delivered:`n$(Get-Content -LiteralPath $queueOutput -Raw)`n$(Get-Content -LiteralPath $queueError -Raw)"
     }
 
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'click', 'Missing Fixture', '--type', 'ListItem', '-a', "$($app.Id)"
+    )
+    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.sync'
+    $env:GITNEST_UIA_TEST_TEXT = 'Missing Fixture: Missing folder.'
+    $missingOutput = Join-Path $work 'missing-out.txt'
+    $missingError = Join-Path $work 'missing-err.txt'
+    $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
+        -PassThru -NoNewWindow -RedirectStandardOutput $missingOutput `
+        -RedirectStandardError $missingError
+    $wait.Restart()
+    do {
+        if ($listenerProcess.HasExited) { throw 'The missing-repository listener exited before subscribing.' }
+        if ((Test-Path -LiteralPath $missingOutput) -and
+            ((Get-Content -LiteralPath $missingOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($wait.ElapsedMilliseconds -lt 10000)
+    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The missing-repository listener did not become ready.' }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'send-keys', 'ctrl+r', '--via', 'send-input', '-a', "$($app.Id)"
+    )
+    if (-not $listenerProcess.WaitForExit(15000) -or $listenerProcess.ExitCode -ne 0) {
+        throw "Missing-repository completion UIA notification was not delivered:`n$(Get-Content -LiteralPath $missingOutput -Raw)`n$(Get-Content -LiteralPath $missingError -Raw)"
+    }
+
+    $env:GITNEST_UIA_TEST_TEXT = 'Retry:'
+    $retryOutput = Join-Path $work 'retry-out.txt'
+    $retryError = Join-Path $work 'retry-err.txt'
+    $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
+        -PassThru -NoNewWindow -RedirectStandardOutput $retryOutput `
+        -RedirectStandardError $retryError
+    $wait.Restart()
+    do {
+        if ($listenerProcess.HasExited) { throw 'The retry listener exited before subscribing.' }
+        if ((Test-Path -LiteralPath $retryOutput) -and
+            ((Get-Content -LiteralPath $retryOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($wait.ElapsedMilliseconds -lt 10000)
+    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The retry listener did not become ready.' }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Retry Needs Attention', '--type', 'Button', '-a', "$($app.Id)"
+    )
+    if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
+        throw "Retry UIA acknowledgement was not delivered:`n$(Get-Content -LiteralPath $retryOutput -Raw)`n$(Get-Content -LiteralPath $retryError -Raw)"
+    }
+
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'focus', 'Repository group filter', '-a', "$($app.Id)"
+    )
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'send-keys', 'end enter', '--via', 'send-input', '-a', "$($app.Id)"
+    )
+    $selectedGroup = Invoke-Ui -Arguments @(
+        'ui', 'get-value', 'Repository group filter', '-a', "$($app.Id)"
+    )
+    if ($selectedGroup.text -ne 'Work') {
+        throw "The repository group filter did not select Work: $($selectedGroup.text)"
+    }
+    $env:GITNEST_UIA_TEST_TEXT = 'Group Work synchronization:'
+    $groupOutput = Join-Path $work 'group-out.txt'
+    $groupError = Join-Path $work 'group-err.txt'
+    $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
+        -PassThru -NoNewWindow -RedirectStandardOutput $groupOutput `
+        -RedirectStandardError $groupError
+    $wait.Restart()
+    do {
+        if ($listenerProcess.HasExited) { throw 'The group listener exited before subscribing.' }
+        if ((Test-Path -LiteralPath $groupOutput) -and
+            ((Get-Content -LiteralPath $groupOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($wait.ElapsedMilliseconds -lt 10000)
+    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The group listener did not become ready.' }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Sync Current Group', '--type', 'Button', '-a', "$($app.Id)"
+    )
+    if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
+        throw "Group sync UIA acknowledgement was not delivered:`n$(Get-Content -LiteralPath $groupOutput -Raw)`n$(Get-Content -LiteralPath $groupError -Raw)"
+    }
+
     $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.update'
     $env:GITNEST_UIA_TEST_TEXT = 'This build cannot self-update.'
     $updateOutput = Join-Path $work 'update-out.txt'
@@ -141,7 +286,7 @@ hotkey = "Ctrl+Alt+Shift+F24"
     } while ($wait.ElapsedMilliseconds -lt 10000)
     if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The update listener did not become ready.' }
     $null = Invoke-Ui -Arguments @(
-        'ui', 'invoke', 'Help', '--type', 'MenuItem', '-a', "$($app.Id)"
+        'ui', 'send-keys', 'alt+h', '--via', 'send-input', '-a', "$($app.Id)"
     )
     $null = Invoke-Ui -Arguments @(
         'ui', 'invoke', 'Check for Updates...', '--type', 'MenuItem', '-a', "$($app.Id)"
@@ -153,7 +298,7 @@ hotkey = "Ctrl+Alt+Shift+F24"
         'ui', 'invoke', 'OK', '--type', 'Button', '-a', "$($app.Id)"
     )
     $failed = $false
-    Write-Output 'Branch load, queued sync, and manual update outcomes raised UIA notifications.'
+    Write-Output 'History, groups, retry, branch load, queued sync, and manual update raised UIA notifications.'
 }
 finally {
     & winapp ui yield | Out-Null
