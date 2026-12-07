@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1
+
 - Show release notes in the manual update dialog.
 - Use `GitNest` as the Windows notification sender identity.
 
