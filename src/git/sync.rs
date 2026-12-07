@@ -1,93 +1,69 @@
 use super::{
-    ApplyContext, Cancellation, Context, FetchPlan, Git, Instant, Interrupted, Outcome, Path,
-    PreparedPush, PushPlan, Result, Status, SyncDecision, SyncPolicy, SyncPolicyGate, SyncState,
-    SyncWorktree, SystemTime, WorktreeState, bail, config, ensure, logging,
+    ApplyContext, Cancellation, Context, FailureCategory, FailureDetail, FetchPlan, Git, Instant,
+    Interrupted, Outcome, Path, PreparedPush, PushPlan, Result, Status, SyncDecision, SyncPolicy,
+    SyncPolicyGate, SyncState, SyncWorktree, SystemTime, WorktreeState, bail, config, ensure,
+    logging,
 };
 
+mod entry;
+#[cfg(test)]
+mod tests;
+
 impl Git {
-    /// Fetches the configured upstream and updates only a clean, unchanged, fast-forwardable branch.
-    #[must_use]
-    pub fn synchronize(&self, path: &Path, cancellation: &Cancellation) -> Outcome {
-        self.synchronize_with(
-            path,
-            &SyncPolicy {
-                push: false,
-                branch: None,
-            },
-            cancellation,
-        )
+    fn failure_detail(
+        status: Status,
+        message: &str,
+        category: Option<FailureCategory>,
+    ) -> Option<FailureDetail> {
+        let category = category.or_else(|| match status {
+            Status::UpToDate | Status::Updated => None,
+            Status::Partial => Some(FailureCategory::DirtyWorktree),
+            Status::Skipped => Some(Self::classify_skipped(message)),
+            Status::Failed => Some(Self::classify_failure(message)),
+            Status::Missing => Some(FailureCategory::Filesystem),
+            Status::Cancelled => Some(FailureCategory::Cancelled),
+        })?;
+        Some(FailureDetail {
+            category,
+            action: category.action().to_owned(),
+            technical: message.to_owned(),
+        })
     }
 
-    /// Synchronizes the selected branch according to the given push policy.
-    #[must_use]
-    pub fn synchronize_with(
-        &self,
-        path: &Path,
-        policy: &SyncPolicy,
-        cancellation: &Cancellation,
-    ) -> Outcome {
-        self.synchronize_with_admission(path, policy, cancellation, None)
+    fn classify_failure(message: &str) -> FailureCategory {
+        let message = message.to_ascii_lowercase();
+        if message.contains("timed out") {
+            FailureCategory::Timeout
+        } else if message.contains("authenticate") || message.contains("credential") {
+            FailureCategory::Authentication
+        } else if message.contains("connect")
+            || message.contains("network")
+            || message.contains("remote")
+        {
+            FailureCategory::Connectivity
+        } else if message.contains("configuration") || message.contains("config") {
+            FailureCategory::Configuration
+        } else {
+            FailureCategory::Other
+        }
     }
 
-    pub(crate) fn synchronize_managed(
-        &self,
-        path: &Path,
-        repository_id: u64,
-        policy: &SyncPolicy,
-        policies: &SyncPolicyGate,
-        cancellation: &Cancellation,
-    ) -> Outcome {
-        self.synchronize_with_admission(path, policy, cancellation, Some((repository_id, policies)))
-    }
-
-    fn synchronize_with_admission(
-        &self,
-        path: &Path,
-        policy: &SyncPolicy,
-        cancellation: &Cancellation,
-        admission: Option<(u64, &SyncPolicyGate)>,
-    ) -> Outcome {
-        let last_attempt = SystemTime::now();
-        let began = Instant::now();
-        let mut state = SyncState::default();
-        let result = self.sync_inner(path, policy, cancellation, admission, &mut state);
-        let SyncState {
-            branch,
-            upstream,
-            push_target,
-            incoming_blocked,
-            push_started,
-        } = state;
-        let (status, message) = match result {
-            Ok(result) => result,
-            Err(error) if push_started => (
-                Status::Failed,
-                format!(
-                    "push outcome may be unknown; check the remote before retrying: {}",
-                    logging::redact(&format!("{error:#}"))
-                ),
-            ),
-            Err(error)
-                if error
-                    .downcast_ref::<Interrupted>()
-                    .is_some_and(|error| matches!(error, Interrupted::Cancelled)) =>
-            {
-                (Status::Cancelled, error.to_string())
-            }
-            Err(error) => (Status::Failed, logging::redact(&format!("{error:#}"))),
-        };
-        let last_success =
-            matches!(status, Status::Updated | Status::UpToDate).then(SystemTime::now);
-        Outcome {
-            status,
-            message,
-            branch,
-            upstream,
-            push_target,
-            incoming_blocked,
-            last_attempt,
-            last_success,
-            duration: began.elapsed(),
+    fn classify_skipped(message: &str) -> FailureCategory {
+        let message = message.to_ascii_lowercase();
+        if message.contains("dirty") || message.contains("worktree changed") {
+            FailureCategory::DirtyWorktree
+        } else if message.contains("diverged") || message.contains("divergent") {
+            FailureCategory::Divergence
+        } else if message.contains("push destination") {
+            FailureCategory::PushDestination
+        } else if message.contains("upstream") {
+            FailureCategory::Upstream
+        } else if message.contains("branch") || message.contains("head") {
+            FailureCategory::Branch
+        } else if message.contains("interrupted") || message.contains("operation") {
+            FailureCategory::RepositoryState
+        } else {
+            FailureCategory::Other
         }
     }
 
@@ -106,7 +82,10 @@ impl Git {
         let prepared =
             match self.prepare_push(path, policy, &fetch, cancellation, &mut state.push_target)? {
                 SyncDecision::Ready(prepared) => prepared,
-                SyncDecision::Finished(status, message) => return Ok((status, message)),
+                SyncDecision::Finished(status, message) => {
+                    state.failure = Some(FailureCategory::PushDestination);
+                    return Ok((status, message));
+                }
             };
         self.apply_updates(ApplyContext {
             path,
@@ -128,6 +107,7 @@ impl Git {
     ) -> Result<SyncDecision<FetchPlan>> {
         cancellation.check()?;
         if !path.is_dir() {
+            state.failure = Some(FailureCategory::Filesystem);
             return Ok(SyncDecision::Finished(
                 Status::Missing,
                 format!(
@@ -143,6 +123,7 @@ impl Git {
             cancellation,
         )?;
         if !branch_output.status.success() {
+            state.failure = Some(FailureCategory::Branch);
             return Ok(SyncDecision::Finished(
                 Status::Skipped,
                 "detached or unborn HEAD; check out a branch using installed Git".into(),
@@ -160,16 +141,22 @@ impl Git {
                 cancellation,
             )?;
             return match selected_exists.status.code() {
-                Some(0) => Ok(SyncDecision::Finished(
-                    Status::Skipped,
-                    format!(
-                        "selected branch {selected} is not checked out; switch it using installed Git"
-                    ),
-                )),
-                Some(1) => Ok(SyncDecision::Finished(
-                    Status::Skipped,
-                    format!("selected branch {selected} no longer exists"),
-                )),
+                Some(0) => {
+                    state.failure = Some(FailureCategory::Branch);
+                    Ok(SyncDecision::Finished(
+                        Status::Skipped,
+                        format!(
+                            "selected branch {selected} is not checked out; switch it using installed Git"
+                        ),
+                    ))
+                }
+                Some(1) => {
+                    state.failure = Some(FailureCategory::Branch);
+                    Ok(SyncDecision::Finished(
+                        Status::Skipped,
+                        format!("selected branch {selected} no longer exists"),
+                    ))
+                }
                 _ => bail!(
                     "cannot inspect selected branch: {}",
                     logging::redact(&selected_exists.stderr)
@@ -180,18 +167,21 @@ impl Git {
             WorktreeState::Clean => SyncWorktree::Clean,
             WorktreeState::Dirty if policy.push => SyncWorktree::Dirty,
             WorktreeState::Dirty => {
+                state.failure = Some(FailureCategory::DirtyWorktree);
                 return Ok(SyncDecision::Finished(
                     Status::Skipped,
                     "tracked, untracked, or submodule changes; commit or clean them using installed Git".into(),
                 ));
             }
             WorktreeState::Blocked(reason) => {
+                state.failure = Some(FailureCategory::RepositoryState);
                 return Ok(SyncDecision::Finished(Status::Skipped, reason));
             }
         };
         let original =
             self.run_strings(Some(path), &["rev-parse", "--verify", "HEAD"], cancellation)?;
         if !original.status.success() {
+            state.failure = Some(FailureCategory::RepositoryState);
             return Ok(SyncDecision::Finished(
                 Status::Skipped,
                 "branch has no commits; initialize it using installed Git outside GitNest".into(),
@@ -217,6 +207,7 @@ impl Git {
             cancellation,
         )?;
         if !full_upstream.status.success() {
+            state.failure = Some(FailureCategory::Upstream);
             return Ok(SyncDecision::Finished(
                 Status::Skipped,
                 "branch has no valid upstream; configure tracking using installed Git".into(),
@@ -239,6 +230,7 @@ impl Git {
             .split_once('\t')
             .context("upstream remote is ambiguous; repair branch tracking using installed Git")?;
         if remote.is_empty() || remote == "." || !remote_ref.starts_with("refs/heads/") {
+            state.failure = Some(FailureCategory::Upstream);
             return Ok(SyncDecision::Finished(
                 Status::Skipped,
                 "upstream must track a branch on a GitHub remote".into(),
@@ -283,6 +275,7 @@ impl Git {
             && !upstream_ahead
             && !self.ancestor(path, &target, &original, cancellation)?
         {
+            state.failure = Some(FailureCategory::Divergence);
             return Ok(SyncDecision::Finished(
                 Status::Skipped,
                 "local and upstream histories diverged; reconcile them using installed Git".into(),
@@ -383,6 +376,7 @@ impl Git {
             Some(&fetch.upstream),
             cancellation,
         )? {
+            state.failure = Some(FailureCategory::Branch);
             return Ok((
                 Status::Skipped,
                 "checked-out branch or upstream changed during fetch; retry when external Git is idle".into(),
@@ -393,12 +387,14 @@ impl Git {
             match self.worktree_state(path, cancellation)? {
                 WorktreeState::Clean => {}
                 WorktreeState::Dirty => {
+                    state.failure = Some(FailureCategory::DirtyWorktree);
                     return Ok((
                         Status::Skipped,
                         "worktree changed during fetch; no pull or push was attempted".into(),
                     ));
                 }
                 WorktreeState::Blocked(reason) => {
+                    state.failure = Some(FailureCategory::RepositoryState);
                     return Ok((
                         Status::Skipped,
                         format!("worktree changed during fetch: {reason}"),
@@ -437,6 +433,7 @@ impl Git {
                 Some(&fetch.upstream),
                 cancellation,
             )? {
+                state.failure = Some(FailureCategory::Branch);
                 return Ok((
                     if pulled {
                         Status::Partial
@@ -447,6 +444,7 @@ impl Git {
                 ));
             }
             if let WorktreeState::Blocked(reason) = self.worktree_state(path, cancellation)? {
+                state.failure = Some(FailureCategory::RepositoryState);
                 return Ok((
                     if pulled {
                         Status::Partial
@@ -464,6 +462,7 @@ impl Git {
                 cancellation,
             )?;
             if current_destination != destination {
+                state.failure = Some(FailureCategory::PushDestination);
                 return Ok((
                     if pulled {
                         Status::Partial
@@ -489,6 +488,7 @@ impl Git {
                     if self.ancestor(path, &current_oid, &fetch.intended, cancellation)? {
                         cancellation.check()?;
                         let refspec = format!("{}:{}", fetch.intended, destination.reference);
+                        let lease = push_lease_argument(&destination.reference, &current_oid);
                         let mut push = || {
                             *push_started = true;
                             self.run_pinned(
@@ -500,6 +500,7 @@ impl Git {
                                     "--porcelain",
                                     "--no-follow-tags",
                                     "--recurse-submodules=no",
+                                    &lease,
                                     "--",
                                     &destination.remote,
                                     &refspec,
@@ -522,9 +523,11 @@ impl Git {
                         } else {
                             push_skip =
                                 Some("push policy changed during synchronization; no push started");
+                            state.failure = Some(FailureCategory::Configuration);
                         }
                     } else {
                         push_skip = Some("push destination changed and is not a fast-forward");
+                        state.failure = Some(FailureCategory::PushDestination);
                     }
                 }
             }
@@ -535,12 +538,16 @@ impl Git {
             } else {
                 "no push completed"
             };
+            state.failure = Some(FailureCategory::DirtyWorktree);
             return Ok((
                 Status::Partial,
                 format!("{action}; incoming changes were not pulled because the worktree is dirty"),
             ));
         }
         if let Some(reason) = push_skip {
+            state
+                .failure
+                .get_or_insert(FailureCategory::PushDestination);
             return Ok((
                 if pulled {
                     Status::Partial
@@ -586,4 +593,8 @@ impl Git {
             ),
         })
     }
+}
+
+fn push_lease_argument(reference: &str, expected_oid: &str) -> String {
+    format!("--force-with-lease={reference}:{expected_oid}")
 }

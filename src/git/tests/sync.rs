@@ -247,6 +247,10 @@ fn managed_sync_rechecks_push_policy_immediately_before_push() -> Result<()> {
         interval_minutes: None,
         push: true,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
     });
     let policies = SyncPolicyGate::from_config(&config);
     config.settings.push = false;
@@ -278,6 +282,10 @@ fn policy_save_waits_for_an_admitted_push() -> Result<()> {
         interval_minutes: None,
         push: true,
         branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
     });
     let policies = SyncPolicyGate::from_config(&config);
     let push_policies = policies.clone();

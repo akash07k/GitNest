@@ -50,6 +50,7 @@ impl fmt::Display for Status {
 pub struct Outcome {
     pub status: Status,
     pub message: String,
+    pub failure: Option<FailureDetail>,
     pub branch: Option<String>,
     pub upstream: Option<String>,
     pub push_target: Option<String>,
@@ -57,6 +58,73 @@ pub struct Outcome {
     pub last_attempt: SystemTime,
     pub last_success: Option<SystemTime>,
     pub duration: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureCategory {
+    Authentication,
+    Connectivity,
+    Timeout,
+    UnknownRemoteOutcome,
+    DirtyWorktree,
+    Branch,
+    Upstream,
+    Divergence,
+    PushDestination,
+    RepositoryState,
+    Filesystem,
+    Cancelled,
+    Configuration,
+    Other,
+}
+
+impl FailureCategory {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Authentication => "Authentication",
+            Self::Connectivity => "Connectivity",
+            Self::Timeout => "Timeout",
+            Self::UnknownRemoteOutcome => "Remote outcome unknown",
+            Self::DirtyWorktree => "Dirty worktree",
+            Self::Branch => "Branch",
+            Self::Upstream => "Upstream",
+            Self::Divergence => "Diverged history",
+            Self::PushDestination => "Push destination",
+            Self::RepositoryState => "Repository state",
+            Self::Filesystem => "Folder access",
+            Self::Cancelled => "Cancelled",
+            Self::Configuration => "Configuration",
+            Self::Other => "Other",
+        }
+    }
+
+    #[must_use]
+    pub const fn action(self) -> &'static str {
+        match self {
+            Self::Authentication => "Authenticate with installed Git, then retry this repository.",
+            Self::Connectivity => "Check connectivity and the remote, then retry.",
+            Self::Timeout => "Check connectivity and run the operation with installed Git.",
+            Self::UnknownRemoteOutcome => "Check the remote with installed Git before retrying.",
+            Self::DirtyWorktree => "Commit or clean local changes, then retry.",
+            Self::Branch => "Open the repository and check out the selected branch.",
+            Self::Upstream => "Configure a valid upstream branch with installed Git.",
+            Self::Divergence => "Reconcile divergent history with installed Git.",
+            Self::PushDestination => "Review the configured push destination with installed Git.",
+            Self::RepositoryState => "Resolve the interrupted or invalid Git state, then retry.",
+            Self::Filesystem => "Restore the repository folder or storage access, then retry.",
+            Self::Cancelled => "Retry when the operation should run again.",
+            Self::Configuration => "Review Git or GitNest configuration, then retry.",
+            Self::Other => "Open logs, review the detail, and retry when the cause is resolved.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureDetail {
+    pub category: FailureCategory,
+    pub action: String,
+    pub technical: String,
 }
 
 /// A shared cancellation signal, independent of the worker command queue.
@@ -305,6 +373,7 @@ struct SyncState {
     push_target: Option<String>,
     incoming_blocked: bool,
     push_started: bool,
+    failure: Option<FailureCategory>,
 }
 
 enum SyncDecision<T> {
