@@ -92,6 +92,7 @@ try {
         --packVersion $Version `
         --packDir $stage `
         --mainExe gitnest.exe `
+        --aumid GitNest `
         --runtime win-x64 `
         --packTitle GitNest `
         --packAuthors akash07k `

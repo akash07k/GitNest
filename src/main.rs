@@ -16,7 +16,7 @@ mod ui;
 mod windows;
 
 fn main() {
-    VelopackApp::build().run();
+    VelopackApp::build().set_app_user_model_id("GitNest").run();
     let application = Rc::new(RefCell::new(None));
     let holder = Rc::clone(&application);
     let instance = Rc::new(RefCell::new(None));
