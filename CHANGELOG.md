@@ -1,7 +1,5 @@
 # Changelog
 
-## Unreleased
-
 ## 0.2.0
 
 - Added persistent, bounded, redacted synchronization history with filters and
