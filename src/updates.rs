@@ -13,7 +13,10 @@ const REPOSITORY: &str = "https://github.com/akash07k/GitNest";
 pub enum Status {
     Unmanaged,
     Current,
-    Available(String),
+    Available {
+        version: String,
+        release_notes: String,
+    },
 }
 
 /// Selects the persistent storage root for the running Velopack build.
@@ -61,12 +64,29 @@ pub fn check() -> Result<Status> {
             .check_for_updates()
             .context("checking GitHub Releases")?
         {
-            UpdateCheck::UpdateAvailable(update) => {
-                Status::Available(update.TargetFullRelease.Version.clone())
-            }
+            UpdateCheck::UpdateAvailable(update) => Status::Available {
+                version: update.TargetFullRelease.Version.clone(),
+                release_notes: normalize_release_notes(&update.TargetFullRelease.NotesMarkdown),
+            },
             UpdateCheck::RemoteIsEmpty | UpdateCheck::NoUpdateAvailable => Status::Current,
         },
     )
+}
+
+fn normalize_release_notes(notes: &str) -> String {
+    const LIMIT: usize = 64 * 1024;
+    let notes = notes.trim();
+    if notes.is_empty() {
+        return "Release notes are not available for this version.".into();
+    }
+    if notes.len() <= LIMIT {
+        return notes.to_owned();
+    }
+    let mut boundary = LIMIT;
+    while !notes.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    format!("{}\n\n[Release notes truncated]", &notes[..boundary])
 }
 
 /// Downloads an available release and asks Velopack to apply it after exit.
@@ -118,5 +138,18 @@ mod tests {
             Some(root.path().to_path_buf())
         );
         Ok(())
+    }
+
+    #[test]
+    fn release_notes_are_bounded_and_have_an_empty_fallback() {
+        assert_eq!(
+            normalize_release_notes("  \n"),
+            "Release notes are not available for this version."
+        );
+        let notes = "é".repeat(40_000);
+        let normalized = normalize_release_notes(&notes);
+        assert!(normalized.ends_with("[Release notes truncated]"));
+        assert!(normalized.len() < notes.len());
+        assert!(normalized.starts_with("éé"));
     }
 }

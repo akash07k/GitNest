@@ -195,6 +195,7 @@ history.
 
 ## Development
 
+- [Changelog](CHANGELOG.md)
 - [Building and verification](docs/development.md)
 - [Packaging and publishing releases](docs/releasing.md)
 

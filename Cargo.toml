@@ -15,6 +15,7 @@ include = [
     ".githooks/pre-commit",
     "build.bat",
     "build.rs",
+    "CHANGELOG.md",
     "Cargo.lock",
     "Cargo.toml",
     "clippy.toml",

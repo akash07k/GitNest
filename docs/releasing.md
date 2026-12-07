@@ -27,8 +27,9 @@ Installed and portable copies both retain update support.
 
 ## Publishing
 
-Do not reuse an already-published Cargo version. Bump `version` in `Cargo.toml`,
-then run:
+Do not reuse an already-published Cargo version. Move completed entries from
+`Unreleased` to a version heading in `CHANGELOG.md`, bump `version` in
+`Cargo.toml`, then run:
 
 ```powershell
 .\build.bat verify

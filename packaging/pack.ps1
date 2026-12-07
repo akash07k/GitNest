@@ -98,7 +98,7 @@ try {
         --packAuthors akash07k `
         --channel stable `
         --outputDir $outputPath `
-        --releaseNotes (Join-Path $root "README.md") `
+        --releaseNotes (Join-Path $root "CHANGELOG.md") `
         --instLicense (Join-Path $root "LICENSE")
     if ($LASTEXITCODE -ne 0) { throw "Velopack packaging failed." }
 

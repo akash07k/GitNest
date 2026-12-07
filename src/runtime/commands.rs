@@ -249,7 +249,13 @@ impl Worker {
                         Err(error) => UpdateResult::Failed(format!("{error:#}")),
                     },
                     UpdateAction::Check => match updates::check() {
-                        Ok(updates::Status::Available(version)) => UpdateResult::Available(version),
+                        Ok(updates::Status::Available {
+                            version,
+                            release_notes,
+                        }) => UpdateResult::Available {
+                            version,
+                            release_notes,
+                        },
                         Ok(updates::Status::Current) => UpdateResult::Current,
                         Ok(updates::Status::Unmanaged) => UpdateResult::Unmanaged,
                         Err(error) => UpdateResult::Failed(format!("{error:#}")),

@@ -330,3 +330,38 @@ pub(super) fn error(parent: &dyn WxWidget, message: &str) {
         .build();
     dialog.show_modal();
 }
+
+pub(super) fn confirm_update(parent: &impl WxWidget, version: &str, release_notes: &str) -> bool {
+    let dialog = Dialog::builder(parent, "Update GitNest")
+        .with_size(640, 480)
+        .build();
+    let layout = BoxSizer::builder(Orientation::Vertical).build();
+    let summary = StaticText::builder(&dialog)
+        .with_label(&format!(
+            "GitNest {version} is available. Download it and restart now?"
+        ))
+        .build();
+    layout.add(&summary, 0, SizerFlag::All, 8);
+    let label = StaticText::builder(&dialog)
+        .with_label("What's new")
+        .build();
+    layout.add(&label, 0, SizerFlag::All, 8);
+    let notes = TextCtrl::builder(&dialog)
+        .with_style(TextCtrlStyle::MultiLine | TextCtrlStyle::ReadOnly)
+        .with_value(release_notes)
+        .build();
+    notes.set_accessibility_label("GitNest release notes");
+    layout.add(
+        &notes,
+        1,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
+        8,
+    );
+    let (_download, later) = footer(dialog, layout, "Download && restart");
+    later.set_label("Later");
+    dialog.set_sizer(layout, true);
+    dialog.centre();
+    let confirmed = dialog.show_modal() == ID_OK;
+    dialog.destroy();
+    confirmed
+}

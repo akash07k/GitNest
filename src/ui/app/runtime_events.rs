@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, rc::Rc};
 
 use ::windows::Win32::Foundation::HWND;
 use wxdragon::prelude::{
-    ID_CANCEL, ID_OK, ID_YES, ListItemState, MessageDialog, MessageDialogStyle, WxWidget,
+    ID_CANCEL, ID_OK, ListItemState, MessageDialog, MessageDialogStyle, WxWidget,
 };
 
 use super::{
@@ -389,7 +389,10 @@ impl Application {
                 }
             }
             RuntimeEvent::Update { automatic, result } => match result {
-                UpdateResult::Available(version) if automatic => {
+                UpdateResult::Available {
+                    version,
+                    release_notes: _,
+                } if automatic => {
                     self.announce(
                         &format!("GitNest {version} is available."),
                         "gitnest.update",
@@ -411,25 +414,16 @@ impl Application {
                         );
                     }
                 }
-                UpdateResult::Available(version) => {
+                UpdateResult::Available {
+                    version,
+                    release_notes,
+                } => {
                     self.announce(
                         &format!("GitNest {version} is available."),
                         "gitnest.update",
                         Priority::Ordered,
                     );
-                    let dialog = MessageDialog::builder(
-                        &self.frame,
-                        &format!("GitNest {version} is available. Download it and restart now?"),
-                        "Update GitNest",
-                    )
-                    .with_style(
-                        MessageDialogStyle::YesNo
-                            | MessageDialogStyle::NoDefault
-                            | MessageDialogStyle::IconQuestion,
-                    )
-                    .build();
-                    dialog.set_yes_no_labels("Download && restart", "Later");
-                    if dialog.show_modal() == ID_YES {
+                    if dialogs::confirm_update(&self.frame, &version, &release_notes) {
                         self.send(Command::InstallUpdate);
                     }
                 }

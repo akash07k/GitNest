@@ -122,7 +122,10 @@ pub enum RegistrationResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateResult {
-    Available(String),
+    Available {
+        version: String,
+        release_notes: String,
+    },
     Current,
     Unmanaged,
     Downloading,
