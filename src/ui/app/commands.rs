@@ -11,11 +11,11 @@ use wxdragon::{
 };
 
 use super::{
-    ABOUT, ADD, Application, BranchPicker, BranchSource, CHECK_UPDATES, COLUMNS, COPY_PATH,
-    COPY_ROWS, Cancellation, Command, Config, EXIT, HIDE, Hotkey, LOGS, OPEN_FOLDER, PAUSE,
-    PREFERENCES, PROPERTIES, PendingBranches, PendingRegistration, Priority, REMOVE, RESTORE,
-    SYNC_ALL, SYNC_SELECTED, SaveKind, StartupPreference, format_copied_rows, startup_mode,
-    windows,
+    ABOUT, ADD, Application, BranchPicker, BranchSource, CHECK_UPDATES, COLUMNS, COPY_DIAGNOSTICS,
+    COPY_PATH, COPY_ROWS, Cancellation, Command, Config, EXIT, GroupFilter, HIDE, HISTORY, Hotkey,
+    LOGS, OPEN_FOLDER, PAUSE, PREFERENCES, PROPERTIES, PendingBranches, PendingRegistration,
+    Priority, REMOVE, RESTORE, RETRY_SELECTED, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED, SaveKind,
+    StartupPreference, format_copied_rows, startup_mode, windows,
 };
 
 impl Application {
@@ -249,7 +249,7 @@ impl Application {
             self.announce(message, "gitnest.settings", Priority::Ordered);
             return;
         }
-        if matches!(id, ADD | PROPERTIES | PREFERENCES | REMOVE) {
+        if matches!(id, ADD | PROPERTIES | PREFERENCES | REMOVE | HISTORY) {
             self.last_focus
                 .set(windows::focused_child(HWND(self.frame.get_handle())));
         }
@@ -261,6 +261,18 @@ impl Application {
                     self.send(Command::Sync(selected));
                 }
             }
+            RETRY_SELECTED => {
+                let selected = self.retry_repository_ids();
+                if selected.is_empty() {
+                    self.announce(
+                        "Select a repository that needs attention before retrying.",
+                        "gitnest.sync",
+                        Priority::Ordered,
+                    );
+                } else {
+                    self.send(Command::Retry(selected));
+                }
+            }
             SYNC_ALL => {
                 let ids = self
                     .config
@@ -270,6 +282,24 @@ impl Application {
                     .map(|repository| repository.id)
                     .collect();
                 self.send(Command::Sync(ids));
+            }
+            SYNC_GROUP => {
+                if self.group_repository_ids().is_empty() {
+                    self.announce(
+                        "The selected group has no repositories.",
+                        "gitnest.sync",
+                        Priority::Ordered,
+                    );
+                } else {
+                    let group = match self.selected_group() {
+                        GroupFilter::All => None,
+                        GroupFilter::Ungrouped => Some(None),
+                        GroupFilter::Named(group) => Some(Some(group)),
+                    };
+                    if let Some(group) = group {
+                        self.send(Command::SyncGroup(group));
+                    }
+                }
             }
             PROPERTIES => self.properties(),
             REMOVE => self.remove(),
@@ -297,7 +327,7 @@ impl Application {
                     rows.push(
                         (0..COLUMNS.len())
                             .map(|column| {
-                                // The application has exactly six wxDragon columns.
+                                // The application has exactly seven wxDragon columns.
                                 let column =
                                     i32::try_from(column).expect("fixed UI column index fits i32");
                                 self.list.get_item_text(i64::from(index), column)
@@ -322,6 +352,7 @@ impl Application {
                     }
                 }
             }
+            COPY_DIAGNOSTICS => self.copy_selected_diagnostics(),
             COPY_PATH => {
                 let selected = self.selected();
                 let text = self
@@ -359,6 +390,9 @@ impl Application {
                 if let Err(error) = windows::open_path(&self.root.join("logs")) {
                     self.report_error(&format!("{error:#}"));
                 }
+            }
+            HISTORY => {
+                self.open_history(self.selected().first().copied());
             }
             CHECK_UPDATES => {
                 if let Err(error) = self.send_result(Command::CheckUpdates { automatic: false }) {

@@ -10,7 +10,11 @@ use std::{
 
 use ::windows::Win32::Foundation::HWND;
 use anyhow::{Context, Result};
-use gitnest::git::{Cancellation, Outcome, Status};
+use gitnest::{
+    config::NotificationPolicy,
+    git::{Cancellation, FailureDetail, Outcome, Status},
+    history::HistoryRecord,
+};
 use wxdragon::{
     event::{EventType, MenuEvents, WxEvtHandler},
     prelude::*,
@@ -34,6 +38,7 @@ mod bindings;
 mod commands;
 mod construction;
 mod helpers;
+mod history_dialog;
 mod list;
 mod model;
 mod preferences_removal;
@@ -42,13 +47,14 @@ mod runtime_events;
 
 use helpers::{
     branch_load_message, format_copied_rows, format_time, hotkey_exits, progress_phase,
-    should_announce_status, startup_mode,
+    should_announce_status, should_show_sync_balloon, startup_mode, tray_summary,
 };
 use model::{
-    ABOUT, ADD, BranchSelectionState, CHECK_UPDATES, COLUMNS, COPY_PATH, COPY_ROWS, ContextList,
-    DialogState, EXIT, ForegroundState, HIDE, HotkeyChord, LOGS, Modal, OPEN_FOLDER, PAUSE,
-    PREFERENCES, PROPERTIES, PendingBranches, PendingExit, PendingRegistration, PendingSearch,
-    PreparedPreferences, REMOVE, RESTORE, SYNC_ALL, SYNC_SELECTED, SaveKind, StartupPreference,
-    SuccessAnnouncements, SyncAttention, SyncOrigin, is_in_progress,
+    ABOUT, ADD, BranchSelectionState, CHECK_UPDATES, COLUMNS, COPY_DIAGNOSTICS, COPY_PATH,
+    COPY_ROWS, ContextList, DialogState, EXIT, ForegroundState, GroupFilter, HIDE, HISTORY,
+    HistoryView, HotkeyChord, LOGS, Modal, OPEN_FOLDER, PAUSE, PREFERENCES, PROPERTIES,
+    PendingBranches, PendingExit, PendingRegistration, PendingSearch, PreparedPreferences, REMOVE,
+    RESTORE, RETRY_SELECTED, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED, SaveKind, StartupPreference,
+    SyncAttention, SyncOrigin, TRAY_SUMMARY, is_in_progress,
 };
 pub(crate) use model::{Application, LaunchMode};

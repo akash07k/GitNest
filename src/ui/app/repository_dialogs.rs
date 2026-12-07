@@ -29,12 +29,28 @@ impl Application {
         let initial = RepositoryInput {
             name: String::new(),
             path: PathBuf::new(),
+            group: None,
             automatic: true,
             interval_minutes: None,
         };
-        let existing = RepositoryForm::build(existing_panel, existing_layout, &initial);
+        let groups = self.config.borrow().group_names();
+        let existing = RepositoryForm::build(existing_panel, existing_layout, &initial, &groups);
         let (existing_branch, load_existing) =
             BranchPicker::build(existing_panel, existing_layout, BranchSource::Local, None);
+        let existing_notification = dialogs::notification_policy_choice(
+            &existing_panel,
+            existing_layout,
+            dialogs::NotificationPolicyScope::Repository,
+            None,
+        );
+        let existing_window = dialogs::SyncWindowForm::build(
+            &existing_panel,
+            existing_layout,
+            dialogs::SyncWindowInitial::Repository {
+                inherit: true,
+                window: None,
+            },
+        );
         let existing_path = existing.path_control();
         let weak = Rc::downgrade(self);
         let lookup = existing_branch.clone();
@@ -57,9 +73,23 @@ impl Application {
         let clone_panel = Panel::builder(&notebook).build();
         let clone_layout = BoxSizer::builder(Orientation::Vertical).build();
         let url = dialogs::label_field(&clone_panel, clone_layout, "&GitHub URL:", "");
-        let cloning = RepositoryForm::build(clone_panel, clone_layout, &initial);
+        let cloning = RepositoryForm::build(clone_panel, clone_layout, &initial, &groups);
         let (clone_branch, load_remote) =
             BranchPicker::build(clone_panel, clone_layout, BranchSource::Remote, None);
+        let clone_notification = dialogs::notification_policy_choice(
+            &clone_panel,
+            clone_layout,
+            dialogs::NotificationPolicyScope::Repository,
+            None,
+        );
+        let clone_window = dialogs::SyncWindowForm::build(
+            &clone_panel,
+            clone_layout,
+            dialogs::SyncWindowInitial::Repository {
+                inherit: true,
+                window: None,
+            },
+        );
         let weak = Rc::downgrade(self);
         let lookup = clone_branch.clone();
         load_remote.on_click(move |_| {
@@ -108,12 +138,33 @@ impl Application {
                     Ok(AddInput::Existing(input)) => {
                         note.change_value("Validating repository...");
                         accept.enable(false);
+                        let (inherit_sync_window, sync_window) =
+                            match existing_window.repository_value() {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    note.change_value(&format!("{error:#}"));
+                                    app.announce(
+                                        &format!("{error:#}"),
+                                        "gitnest.error",
+                                        Priority::Important,
+                                    );
+                                    accept.enable(true);
+                                    return;
+                                }
+                            };
                         let operation = Cancellation::new();
                         let command = Command::AddExisting {
                             path: input.path,
                             name: input.name,
                             automatic: input.automatic,
                             interval_minutes: input.interval_minutes,
+                            group: input.group,
+                            notification_policy: dialogs::selected_notification_policy(
+                                existing_notification,
+                                dialogs::NotificationPolicyScope::Repository,
+                            ),
+                            inherit_sync_window,
+                            sync_window,
                             branch: existing_branch.selected(),
                             cancellation: operation.clone(),
                         };
@@ -133,6 +184,20 @@ impl Application {
                             "Cloning... Cancel stops this operation; partial files are preserved.",
                         );
                         accept.enable(false);
+                        let (inherit_sync_window, sync_window) =
+                            match clone_window.repository_value() {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    note.change_value(&format!("{error:#}"));
+                                    app.announce(
+                                        &format!("{error:#}"),
+                                        "gitnest.error",
+                                        Priority::Important,
+                                    );
+                                    accept.enable(true);
+                                    return;
+                                }
+                            };
                         let operation = Cancellation::new();
                         let command = Command::Clone {
                             url,
@@ -140,6 +205,13 @@ impl Application {
                             name: repository.name,
                             automatic: repository.automatic,
                             interval_minutes: repository.interval_minutes,
+                            group: repository.group,
+                            notification_policy: dialogs::selected_notification_policy(
+                                clone_notification,
+                                dialogs::NotificationPolicyScope::Repository,
+                            ),
+                            inherit_sync_window,
+                            sync_window,
                             branch: clone_branch.selected(),
                             pin_branch: clone_branch.explicitly_selected(),
                             cancellation: operation.clone(),
@@ -215,10 +287,12 @@ impl Application {
         let input = RepositoryInput {
             name: repository.name.clone(),
             path: repository.path.clone(),
+            group: repository.group.clone(),
             automatic: repository.automatic,
             interval_minutes: repository.interval_minutes,
         };
-        let form = RepositoryForm::build(panel, content, &input);
+        let groups = self.config.borrow().group_names();
+        let form = RepositoryForm::build(panel, content, &input, &groups);
         form.readonly_path();
         let (branch, load_branches) = BranchPicker::build(
             panel,
@@ -240,6 +314,20 @@ impl Application {
             .build();
         push.set_value(repository.push);
         content.add(&push, 0, SizerFlag::All, 8);
+        let notification = dialogs::notification_policy_choice(
+            &panel,
+            content,
+            dialogs::NotificationPolicyScope::Repository,
+            repository.notification_policy,
+        );
+        let sync_window = dialogs::SyncWindowForm::build(
+            &panel,
+            content,
+            dialogs::SyncWindowInitial::Repository {
+                inherit: repository.inherit_sync_window,
+                window: repository.sync_window.as_ref(),
+            },
+        );
         let state = self.statuses.borrow().get(id).map_or_else(
             || "Not inspected this session".to_owned(),
             |status| {
@@ -273,6 +361,18 @@ impl Application {
             if let Some(app) = weak.upgrade() {
                 match form.input() {
                     Ok(input) => {
+                        let (inherit_sync_window, window) = match sync_window.repository_value() {
+                            Ok(value) => value,
+                            Err(error) => {
+                                note.change_value(&format!("{error:#}"));
+                                app.announce(
+                                    &format!("{error:#}"),
+                                    "gitnest.error",
+                                    Priority::Important,
+                                );
+                                return;
+                            }
+                        };
                         let mut config = app.config.borrow().clone();
                         if let Some(entry) = config
                             .repositories
@@ -286,6 +386,13 @@ impl Application {
                             };
                             entry.automatic = input.automatic;
                             entry.interval_minutes = input.interval_minutes;
+                            entry.group = input.group;
+                            entry.notification_policy = dialogs::selected_notification_policy(
+                                notification,
+                                dialogs::NotificationPolicyScope::Repository,
+                            );
+                            entry.inherit_sync_window = inherit_sync_window;
+                            entry.sync_window = window;
                             entry.push = push.is_checked();
                             entry.branch = branch.selected();
                             if let Err(error) = app.save_config(config, SaveKind::Configuration) {

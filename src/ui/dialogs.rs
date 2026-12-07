@@ -7,6 +7,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use gitnest::config::{
+    NotificationPolicy, SyncWeekday, SyncWindow, format_clock_time, parse_clock_time,
+};
 use wxdragon::prelude::*;
 
 const LOAD_LOCAL_BRANCHES_ID: i32 = 6200;
@@ -22,6 +25,7 @@ pub(super) enum BranchSource {
 pub(super) struct RepositoryInput {
     pub name: String,
     pub path: PathBuf,
+    pub group: Option<String>,
     pub automatic: bool,
     pub interval_minutes: Option<u64>,
 }
@@ -155,6 +159,7 @@ pub(super) enum AddInput {
 pub(super) struct RepositoryForm {
     name: TextCtrl,
     path: TextCtrl,
+    group: ComboBox,
     browse: Button,
     automatic: CheckBox,
     schedule: Choice,
@@ -182,7 +187,12 @@ pub(super) fn label_field(
 }
 
 impl RepositoryForm {
-    pub(super) fn build(parent: Panel, sizer: BoxSizer, initial: &RepositoryInput) -> Self {
+    pub(super) fn build(
+        parent: Panel,
+        sizer: BoxSizer,
+        initial: &RepositoryInput,
+        groups: &[String],
+    ) -> Self {
         let path = label_field(
             &parent,
             sizer,
@@ -201,6 +211,20 @@ impl RepositoryForm {
             }
         });
         let name = label_field(&parent, sizer, "&Display name (optional):", &initial.name);
+        let group_label = StaticText::builder(&parent)
+            .with_label("&Group (optional):")
+            .build();
+        let group = ComboBox::builder(&parent).build();
+        group.append_items(&groups.iter().map(String::as_str).collect::<Vec<_>>());
+        group.set_value(initial.group.as_deref().unwrap_or_default());
+        group.set_accessibility_label("Group");
+        sizer.add(&group_label, 0, SizerFlag::All, 6);
+        sizer.add(
+            &group,
+            0,
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
+            6,
+        );
         let name_edited = Rc::new(Cell::new(!initial.name.is_empty()));
         let edited = Rc::clone(&name_edited);
         name.on_text_changed(move |_| edited.set(true));
@@ -241,6 +265,7 @@ impl RepositoryForm {
         let form = Self {
             name,
             path,
+            group,
             browse,
             automatic,
             schedule,
@@ -287,6 +312,8 @@ impl RepositoryForm {
                 String::new()
             },
             path: PathBuf::from(path.trim()),
+            group: (!self.group.get_value().trim().is_empty())
+                .then(|| self.group.get_value().trim().to_owned()),
             automatic: self.automatic.is_checked(),
             interval_minutes,
         })
@@ -322,6 +349,231 @@ pub(super) fn footer(dialog: Dialog, sizer: BoxSizer, label: &str) -> (Button, B
     row.add(&cancel, 0, SizerFlag::All, 8);
     sizer.add_sizer(&row, 0, SizerFlag::Expand, 0);
     (accept, cancel)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum NotificationPolicyScope {
+    Global,
+    Repository,
+}
+
+pub(super) fn notification_policy_choice(
+    parent: &impl WxWidget,
+    sizer: BoxSizer,
+    scope: NotificationPolicyScope,
+    current: Option<NotificationPolicy>,
+) -> Choice {
+    let label = StaticText::builder(parent)
+        .with_label("&Automatic sync notifications:")
+        .build();
+    let choice = Choice::builder(parent).build();
+    if scope == NotificationPolicyScope::Repository {
+        choice.append("Use global policy");
+    }
+    choice.append("Attention only");
+    choice.append("All results");
+    choice.append("Off");
+    let offset = usize::from(scope == NotificationPolicyScope::Repository);
+    let index = match current {
+        None if scope == NotificationPolicyScope::Repository => 0,
+        Some(NotificationPolicy::Attention) | None => offset,
+        Some(NotificationPolicy::All) => offset + 1,
+        Some(NotificationPolicy::Off) => offset + 2,
+    };
+    choice.set_selection(u32::try_from(index).expect("notification policy index fits u32"));
+    choice.set_accessibility_label("Automatic sync notifications");
+    sizer.add(&label, 0, SizerFlag::All, 6);
+    sizer.add(
+        &choice,
+        0,
+        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
+        6,
+    );
+    choice
+}
+
+pub(super) fn selected_notification_policy(
+    choice: Choice,
+    scope: NotificationPolicyScope,
+) -> Option<NotificationPolicy> {
+    let selected = choice.get_selection().unwrap_or_default();
+    match (scope, selected) {
+        (NotificationPolicyScope::Repository, 0) => None,
+        (NotificationPolicyScope::Repository, 1) | (NotificationPolicyScope::Global, 0) => {
+            Some(NotificationPolicy::Attention)
+        }
+        (NotificationPolicyScope::Repository, 2) | (NotificationPolicyScope::Global, 1) => {
+            Some(NotificationPolicy::All)
+        }
+        _ => Some(NotificationPolicy::Off),
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum SyncWindowScope {
+    Global,
+    Repository,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SyncWindowInitial<'a> {
+    Global(Option<&'a SyncWindow>),
+    Repository {
+        inherit: bool,
+        window: Option<&'a SyncWindow>,
+    },
+}
+
+#[derive(Clone)]
+pub(super) struct SyncWindowForm {
+    mode: Choice,
+    start: TextCtrl,
+    end: TextCtrl,
+    days: Vec<(SyncWeekday, CheckBox)>,
+    scope: SyncWindowScope,
+}
+
+impl SyncWindowForm {
+    pub(super) fn build(
+        parent: &impl WxWidget,
+        sizer: BoxSizer,
+        initial: SyncWindowInitial<'_>,
+    ) -> Self {
+        let (scope, inherit, current) = match initial {
+            SyncWindowInitial::Global(current) => (SyncWindowScope::Global, true, current),
+            SyncWindowInitial::Repository { inherit, window } => {
+                (SyncWindowScope::Repository, inherit, window)
+            }
+        };
+        let mode_label = StaticText::builder(parent)
+            .with_label("&Automatic sync window:")
+            .build();
+        let mode = Choice::builder(parent).build();
+        if scope == SyncWindowScope::Repository {
+            mode.append("Use global window");
+            mode.append("Always allow automatic sync");
+            mode.append("Custom window");
+        } else {
+            mode.append("Allow automatic sync at any time");
+            mode.append("Use sync window");
+        }
+        let mode_index = match (scope, inherit, current) {
+            (SyncWindowScope::Global, _, None) | (SyncWindowScope::Repository, true, _) => 0,
+            (SyncWindowScope::Global, _, Some(_)) | (SyncWindowScope::Repository, false, None) => 1,
+            (SyncWindowScope::Repository, false, Some(_)) => 2,
+        };
+        mode.set_selection(mode_index);
+        mode.set_accessibility_label("Automatic sync window");
+        sizer.add(&mode_label, 0, SizerFlag::All, 6);
+        sizer.add(
+            &mode,
+            0,
+            SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
+            6,
+        );
+        let start = label_field(
+            parent,
+            sizer,
+            "&Window start (HH:MM):",
+            &current.map_or_else(
+                || "09:00".into(),
+                |window| format_clock_time(window.start_minute),
+            ),
+        );
+        let end = label_field(
+            parent,
+            sizer,
+            "&Window end (HH:MM):",
+            &current.map_or_else(
+                || "17:00".into(),
+                |window| format_clock_time(window.end_minute),
+            ),
+        );
+        let day_label = StaticText::builder(parent)
+            .with_label("Allowed days:")
+            .build();
+        sizer.add(&day_label, 0, SizerFlag::All, 6);
+        let day_layout = BoxSizer::builder(Orientation::Horizontal).build();
+        let days: Vec<_> = SyncWeekday::ALL
+            .into_iter()
+            .map(|day| {
+                let check = CheckBox::builder(parent)
+                    .with_label(day.short_label())
+                    .build();
+                check.set_value(match current {
+                    Some(window) => window.days.contains(&day),
+                    None => matches!(
+                        day,
+                        SyncWeekday::Monday
+                            | SyncWeekday::Tuesday
+                            | SyncWeekday::Wednesday
+                            | SyncWeekday::Thursday
+                            | SyncWeekday::Friday
+                    ),
+                });
+                day_layout.add(&check, 0, SizerFlag::All, 4);
+                (day, check)
+            })
+            .collect();
+        sizer.add_sizer(&day_layout, 0, SizerFlag::Expand, 0);
+        let form = Self {
+            mode,
+            start,
+            end,
+            days,
+            scope,
+        };
+        form.update_enabled();
+        let changed = form.clone();
+        form.mode
+            .on_selection_changed(move |_| changed.update_enabled());
+        form
+    }
+
+    pub(super) fn global_value(&self) -> Result<Option<SyncWindow>> {
+        if self.mode.get_selection() == Some(0) {
+            Ok(None)
+        } else {
+            self.custom_value().map(Some)
+        }
+    }
+
+    pub(super) fn repository_value(&self) -> Result<(bool, Option<SyncWindow>)> {
+        match self.mode.get_selection().unwrap_or(0) {
+            0 => Ok((true, None)),
+            1 => Ok((false, None)),
+            _ => self.custom_value().map(|window| (false, Some(window))),
+        }
+    }
+
+    fn custom_value(&self) -> Result<SyncWindow> {
+        let days = self
+            .days
+            .iter()
+            .filter(|(_, check)| check.is_checked())
+            .map(|(day, _)| *day)
+            .collect();
+        let window = SyncWindow {
+            days,
+            start_minute: parse_clock_time(&self.start.get_value())?,
+            end_minute: parse_clock_time(&self.end.get_value())?,
+        };
+        window.validate()?;
+        Ok(window)
+    }
+
+    fn update_enabled(&self) {
+        let custom = if self.scope == SyncWindowScope::Global {
+            self.mode.get_selection() == Some(1)
+        } else {
+            self.mode.get_selection() == Some(2)
+        };
+        self.start.enable(custom);
+        self.end.enable(custom);
+        for (_, day) in &self.days {
+            day.enable(custom);
+        }
+    }
 }
 
 pub(super) fn error(parent: &dyn WxWidget, message: &str) {

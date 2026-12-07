@@ -10,11 +10,21 @@ use super::{
     Application, Command, Hotkey, Modal, PreparedPreferences, Priority, SaveKind, dialogs, windows,
 };
 
+fn app_config_policy(settings: &gitnest::config::Settings) -> gitnest::config::NotificationPolicy {
+    settings
+        .notification_policy
+        .unwrap_or(if settings.announce_automatic_success {
+            gitnest::config::NotificationPolicy::All
+        } else {
+            gitnest::config::NotificationPolicy::Attention
+        })
+}
+
 impl Application {
     pub(super) fn preferences(self: &Rc<Self>) {
         let settings = self.config.borrow().settings.clone();
         let dialog = Dialog::builder(&self.frame, "Preferences")
-            .with_size(600, 520)
+            .with_size(680, 760)
             .build();
         let sizer = BoxSizer::builder(Orientation::Vertical).build();
         let automatic = CheckBox::builder(&dialog)
@@ -54,11 +64,17 @@ impl Application {
             .with_label("Windows may independently disable startup in Task Manager.")
             .build();
         sizer.add(&startup_note, 0, SizerFlag::All, 8);
-        let announce_success = CheckBox::builder(&dialog)
-            .with_label("Announce successful automatic synchronization while GitNest is active")
-            .build();
-        announce_success.set_value(settings.announce_automatic_success);
-        sizer.add(&announce_success, 0, SizerFlag::All, 8);
+        let notification = dialogs::notification_policy_choice(
+            &dialog,
+            sizer,
+            dialogs::NotificationPolicyScope::Global,
+            Some(app_config_policy(&settings)),
+        );
+        let sync_window = dialogs::SyncWindowForm::build(
+            &dialog,
+            sizer,
+            dialogs::SyncWindowInitial::Global(settings.sync_window.as_ref()),
+        );
         let note = TextCtrl::builder(&dialog)
             .with_style(TextCtrlStyle::ReadOnly)
             .build();
@@ -105,7 +121,15 @@ impl Application {
                     config.settings.hotkey = hotkey.get_value();
                     config.settings.startup = startup.is_checked();
                     config.settings.automatic_updates = automatic_updates.is_checked();
-                    config.settings.announce_automatic_success = announce_success.is_checked();
+                    let notification = dialogs::selected_notification_policy(
+                        notification,
+                        dialogs::NotificationPolicyScope::Global,
+                    )
+                    .expect("global notification policy always has a selection");
+                    config.settings.announce_automatic_success =
+                        notification == gitnest::config::NotificationPolicy::All;
+                    config.settings.notification_policy = Some(notification);
+                    config.settings.sync_window = sync_window.global_value()?;
                     app.save_config(
                         config,
                         SaveKind::Preferences(PreparedPreferences {

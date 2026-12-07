@@ -7,10 +7,13 @@ use wxdragon::prelude::{
 
 use super::{
     Application, BranchSelectionState, BranchSource, Command, DialogState, EXIT, ErrorSource,
-    ForegroundState, HotkeyChord, Instant, Phase, Priority, RegistrationResult, Runtime,
-    RuntimeEvent, SaveKind, Status, SuccessAnnouncements, SyncAttention, SyncOrigin, UpdateResult,
-    branch_load_message, dialogs, hotkey_exits, progress_phase, should_announce_status, windows,
+    ForegroundState, HotkeyChord, Instant, NotificationPolicy, Phase, Priority, RegistrationResult,
+    Runtime, RuntimeEvent, SaveKind, Status, SyncAttention, SyncOrigin, UpdateResult,
+    branch_load_message, dialogs, format_time, hotkey_exits, progress_phase,
+    should_announce_status, should_show_sync_balloon, windows,
 };
+
+mod sync_status;
 
 impl Application {
     pub(super) fn report_error(&self, message: &str) {
@@ -192,6 +195,30 @@ impl Application {
                 }
                 self.selection_changed();
             }
+            RuntimeEvent::HistorySnapshot(records) => {
+                *self.history.borrow_mut() = records;
+                self.refresh_history_dialog(super::history_dialog::Announcement::Silent);
+            }
+            RuntimeEvent::HistoryAdded(record) => {
+                let repository_id = record.repository_id;
+                let mut history = self.history.borrow_mut();
+                history.push(record);
+                let mut seen = 0;
+                for index in (0..history.len()).rev() {
+                    if history[index].repository_id == repository_id {
+                        seen += 1;
+                        if seen > 100 {
+                            history.remove(index);
+                        }
+                    }
+                }
+                drop(history);
+                self.refresh_history_dialog(super::history_dialog::Announcement::Silent);
+            }
+            RuntimeEvent::ActionAcknowledged(message) => {
+                self.frame.set_status_text(&message, 0);
+                self.announce(&message, "gitnest.sync", Priority::Ordered);
+            }
             RuntimeEvent::Added { id } => {
                 self.search.change_value("");
                 self.filter.set_selection(0);
@@ -271,9 +298,50 @@ impl Application {
                     );
                 }
             }
+            RuntimeEvent::QueueWithdrawn { id, reason } => {
+                let name = self.repository_name(id);
+                {
+                    let mut statuses = self.statuses.borrow_mut();
+                    let status = statuses.entry(id).or_default();
+                    status.in_progress = false;
+                    status.status = "Paused".into();
+                    status.progress_phase.clear();
+                    status.detail.clone_from(&reason);
+                }
+                self.refresh();
+                self.announce(
+                    &format!("{name}: {reason}"),
+                    "gitnest.sync",
+                    Priority::Ordered,
+                );
+            }
             RuntimeEvent::Schedule { id, next_due } => {
                 self.statuses.borrow_mut().entry(id).or_default().next_due = next_due;
                 self.selection_changed();
+            }
+            RuntimeEvent::Deferred {
+                id,
+                next_due,
+                reason,
+            } => {
+                let name = self.repository_name(id);
+                {
+                    let mut statuses = self.statuses.borrow_mut();
+                    let status = statuses.entry(id).or_default();
+                    status.in_progress = false;
+                    status.status = "Deferred".into();
+                    status.next_due = Some(next_due);
+                    status.detail = format!("{reason}\r\nNext attempt: {}", format_time(next_due));
+                }
+                self.refresh();
+                self.announce(
+                    &format!(
+                        "{name}: {reason} Next attempt at {}.",
+                        format_time(next_due)
+                    ),
+                    "gitnest.sync",
+                    Priority::Ordered,
+                );
             }
             RuntimeEvent::RegistrationFinished { operation, result } => {
                 let matches = self
@@ -493,79 +561,15 @@ impl Application {
                 id,
                 outcome,
                 automatic,
-            } => {
-                if should_announce_status(
-                    if automatic {
-                        SyncOrigin::Automatic
-                    } else {
-                        SyncOrigin::Manual
-                    },
-                    outcome.status,
-                    if self.config.borrow().settings.announce_automatic_success {
-                        SuccessAnnouncements::Enabled
-                    } else {
-                        SuccessAnnouncements::Disabled
-                    },
-                    if outcome.incoming_blocked {
-                        SyncAttention::IncomingBlocked
-                    } else {
-                        SyncAttention::Ordinary
-                    },
-                ) {
-                    self.announce(
-                        &format!(
-                            "{}: {}. {}",
-                            self.repository_name(id),
-                            outcome.status,
-                            outcome.message
-                        ),
-                        "gitnest.sync",
-                        if matches!(outcome.status, Status::Failed | Status::Missing) {
-                            Priority::Important
-                        } else {
-                            Priority::Ordered
-                        },
-                    );
-                }
-                let notify = automatic
-                    && (matches!(outcome.status, Status::Failed | Status::Missing)
-                        || outcome.incoming_blocked);
-                if notify {
-                    let name = self
-                        .config
-                        .borrow()
-                        .repositories
-                        .iter()
-                        .find(|repository| repository.id == id)
-                        .map_or_else(
-                            || format!("Repository {id}"),
-                            |repository| repository.name.clone(),
-                        );
-                    if !self.tray.as_ref().is_some_and(|tray| {
-                        tray.show_balloon(
-                            if outcome.incoming_blocked {
-                                "GitNest incoming updates blocked"
-                            } else {
-                                "GitNest synchronization failed"
-                            },
-                            &format!("{name}: {}", outcome.message),
-                            10000,
-                            // wxDragon forwards this fixed FFI flag into an i32 balloon-icon field.
-                            i32::try_from(wxdragon::ffi::WXD_ICON_ERROR)
-                                .expect("the wxWidgets error-icon flag fits its i32 API"),
-                            None,
-                        )
-                    }) {
-                        log::error!("Could not show the automatic-failure notification for {name}");
-                    }
-                }
-                self.statuses
-                    .borrow_mut()
-                    .entry(id)
-                    .or_default()
-                    .apply(outcome);
-                self.refresh();
-            }
+            } => self.handle_sync_status(
+                id,
+                outcome,
+                if automatic {
+                    SyncOrigin::Automatic
+                } else {
+                    SyncOrigin::Manual
+                },
+            ),
         }
     }
 

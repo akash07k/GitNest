@@ -2,7 +2,7 @@ use std::time::SystemTime;
 
 use super::{
     BranchSelectionState, BranchSource, COLUMNS, DialogState, ForegroundState, HotkeyChord,
-    StartupPreference, Status, SuccessAnnouncements, SyncAttention, SyncOrigin, windows,
+    NotificationPolicy, StartupPreference, Status, SyncAttention, SyncOrigin, windows,
 };
 
 #[cfg(test)]
@@ -16,14 +16,49 @@ pub(super) fn format_time(time: SystemTime) -> String {
 pub(super) fn should_announce_status(
     origin: SyncOrigin,
     status: Status,
-    success_opt_in: SuccessAnnouncements,
+    policy: NotificationPolicy,
     attention: SyncAttention,
 ) -> bool {
     origin == SyncOrigin::Manual
-        || matches!(status, Status::Failed | Status::Missing)
-        || attention == SyncAttention::IncomingBlocked
-        || (success_opt_in == SuccessAnnouncements::Enabled
-            && matches!(status, Status::Updated | Status::UpToDate))
+        || is_attention_status(status, attention)
+        || policy == NotificationPolicy::All && matches!(status, Status::Updated | Status::UpToDate)
+}
+
+pub(super) fn should_show_sync_balloon(
+    origin: SyncOrigin,
+    status: Status,
+    policy: NotificationPolicy,
+    attention: SyncAttention,
+) -> bool {
+    origin == SyncOrigin::Automatic
+        && match policy {
+            NotificationPolicy::All => !matches!(status, Status::Cancelled),
+            NotificationPolicy::Attention => is_attention_status(status, attention),
+            NotificationPolicy::Off => false,
+        }
+}
+
+pub(super) fn is_attention_status(status: Status, attention: SyncAttention) -> bool {
+    matches!(
+        status,
+        Status::Failed | Status::Missing | Status::Partial | Status::Skipped
+    ) || attention == SyncAttention::IncomingBlocked
+}
+
+pub(super) fn tray_summary(
+    total: usize,
+    syncing: usize,
+    queued: usize,
+    attention: usize,
+) -> String {
+    format!(
+        "GitNest — {total} {}, {syncing} syncing, {queued} queued, {attention} need attention",
+        if total == 1 {
+            "repository"
+        } else {
+            "repositories"
+        }
+    )
 }
 
 pub(super) fn progress_phase(detail: &str) -> &str {
@@ -112,9 +147,9 @@ mod tests {
     use super::super::{Outcome, PendingSearch, is_in_progress};
     use super::{
         BranchSelectionState, BranchSource, DialogState, DisplayStatus, ForegroundState,
-        HotkeyChord, Status, SuccessAnnouncements, SyncAttention, SyncOrigin, branch_load_message,
+        HotkeyChord, NotificationPolicy, Status, SyncAttention, SyncOrigin, branch_load_message,
         format_copied_rows, format_local_time, hotkey_exits, progress_phase,
-        should_announce_status,
+        should_announce_status, should_show_sync_balloon, tray_summary,
     };
 
     #[test]
@@ -141,27 +176,36 @@ mod tests {
     #[test]
     fn copied_rows_use_displayed_values_and_labels() {
         let rows = vec![
-            vec!["One", "Updated", "main", "Off", "Never", r"D:\One"]
+            vec!["One", "Work", "Updated", "main", "Off", "Never", r"D:\One"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            vec!["Two", "Failed", "dev", "Daily", "Today", r"D:\Two"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            vec![
+                "Two",
+                "Ungrouped",
+                "Failed",
+                "dev",
+                "Daily",
+                "Today",
+                r"D:\Two",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         ];
         assert_eq!(
             format_copied_rows(&rows),
-            "Repository: One\r\nStatus: Updated\r\nBranch: main\r\nSchedule: Off\r\nLast Success: Never\r\nPath: D:\\One\r\n\r\nRepository: Two\r\nStatus: Failed\r\nBranch: dev\r\nSchedule: Daily\r\nLast Success: Today\r\nPath: D:\\Two"
+            "Repository: One\r\nGroup: Work\r\nStatus: Updated\r\nBranch: main\r\nSchedule: Off\r\nLast Success: Never\r\nPath: D:\\One\r\n\r\nRepository: Two\r\nGroup: Ungrouped\r\nStatus: Failed\r\nBranch: dev\r\nSchedule: Daily\r\nLast Success: Today\r\nPath: D:\\Two"
         );
         assert_eq!(format_copied_rows(&[]), "");
     }
 
     #[test]
-    fn automatic_announcements_require_failure_or_success_opt_in() {
+    fn automatic_notifications_follow_policy_and_accessibility() {
         for status in [
             Status::Updated,
             Status::UpToDate,
+            Status::Partial,
             Status::Skipped,
             Status::Failed,
             Status::Missing,
@@ -170,57 +214,81 @@ mod tests {
             assert!(should_announce_status(
                 SyncOrigin::Manual,
                 status,
-                SuccessAnnouncements::Disabled,
+                NotificationPolicy::Off,
                 SyncAttention::Ordinary
             ));
         }
         assert!(should_announce_status(
             SyncOrigin::Automatic,
             Status::Failed,
-            SuccessAnnouncements::Disabled,
+            NotificationPolicy::Off,
             SyncAttention::Ordinary
         ));
         assert!(should_announce_status(
             SyncOrigin::Automatic,
             Status::Missing,
-            SuccessAnnouncements::Disabled,
+            NotificationPolicy::Attention,
             SyncAttention::Ordinary
         ));
         assert!(!should_announce_status(
             SyncOrigin::Automatic,
             Status::Updated,
-            SuccessAnnouncements::Disabled,
+            NotificationPolicy::Attention,
             SyncAttention::Ordinary
         ));
         assert!(should_announce_status(
             SyncOrigin::Automatic,
             Status::Updated,
-            SuccessAnnouncements::Enabled,
+            NotificationPolicy::All,
             SyncAttention::Ordinary
         ));
         assert!(should_announce_status(
             SyncOrigin::Automatic,
             Status::UpToDate,
-            SuccessAnnouncements::Enabled,
+            NotificationPolicy::All,
             SyncAttention::Ordinary
         ));
-        assert!(!should_announce_status(
+        assert!(should_announce_status(
             SyncOrigin::Automatic,
             Status::Skipped,
-            SuccessAnnouncements::Enabled,
+            NotificationPolicy::All,
             SyncAttention::Ordinary
         ));
         assert!(!should_announce_status(
             SyncOrigin::Automatic,
             Status::Cancelled,
-            SuccessAnnouncements::Enabled,
+            NotificationPolicy::Off,
             SyncAttention::Ordinary
         ));
         assert!(should_announce_status(
             SyncOrigin::Automatic,
             Status::Partial,
-            SuccessAnnouncements::Disabled,
+            NotificationPolicy::Off,
             SyncAttention::IncomingBlocked
+        ));
+        assert!(!should_show_sync_balloon(
+            SyncOrigin::Automatic,
+            Status::Updated,
+            NotificationPolicy::Off,
+            SyncAttention::Ordinary
+        ));
+        assert!(!should_show_sync_balloon(
+            SyncOrigin::Automatic,
+            Status::Updated,
+            NotificationPolicy::Attention,
+            SyncAttention::Ordinary
+        ));
+        assert!(should_show_sync_balloon(
+            SyncOrigin::Automatic,
+            Status::Failed,
+            NotificationPolicy::Attention,
+            SyncAttention::Ordinary
+        ));
+        assert!(should_show_sync_balloon(
+            SyncOrigin::Automatic,
+            Status::Updated,
+            NotificationPolicy::All,
+            SyncAttention::Ordinary
         ));
     }
 
@@ -251,6 +319,14 @@ mod tests {
         assert_eq!(
             branch_load_message(0, None, BranchSource::Local, BranchSelectionState::Missing),
             "The saved branch no longer exists; choose an existing branch or Current branch."
+        );
+    }
+
+    #[test]
+    fn tray_summary_reports_all_repository_states() {
+        assert_eq!(
+            tray_summary(1, 0, 1, 0),
+            "GitNest — 1 repository, 0 syncing, 1 queued, 0 need attention"
         );
     }
 
@@ -336,6 +412,7 @@ mod tests {
         display.apply(Outcome {
             status: Status::Updated,
             message: "updated".to_owned(),
+            failure: None,
             branch: Some("main".to_owned()),
             upstream: Some("origin/main".to_owned()),
             push_target: None,
@@ -348,6 +425,7 @@ mod tests {
         display.apply(Outcome {
             status: Status::Failed,
             message: "network unavailable".to_owned(),
+            failure: None,
             branch: Some("main".to_owned()),
             upstream: Some("origin/main".to_owned()),
             push_target: None,

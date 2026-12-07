@@ -2,8 +2,9 @@ use ::windows::Win32::Foundation::HWND;
 use wxdragon::prelude::{ListItemState, ListNextItemFlag, Menu, Point, WxWidget};
 
 use super::{
-    Application, COPY_PATH, COPY_ROWS, OPEN_FOLDER, PROPERTIES, REMOVE, Repository, SYNC_ALL,
-    SYNC_SELECTED, format_time, is_in_progress, windows,
+    Application, COPY_DIAGNOSTICS, COPY_PATH, COPY_ROWS, GroupFilter, LOGS, OPEN_FOLDER,
+    PROPERTIES, REMOVE, RETRY_SELECTED, Repository, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED,
+    TRAY_SUMMARY, format_time, is_in_progress, tray_summary, windows,
 };
 
 impl Application {
@@ -37,11 +38,14 @@ impl Application {
     }
 
     pub(super) fn refresh(&self) {
+        self.updating.set(true);
         let selected = self.selected();
         let previous_index = self.list.get_first_selected_item().max(0);
         let query = self.search.get_value().to_lowercase();
         let filter = self.filter.get_selection().unwrap_or(0);
         let config = self.config.borrow();
+        self.refresh_group_filter(&config);
+        let group_filter = self.selected_group();
         let statuses = self.statuses.borrow();
         let mut repositories: Vec<&Repository> = config
             .repositories
@@ -57,6 +61,14 @@ impl Application {
                     .get(&repository.id)
                     .map_or("Not checked", |value| value.status.as_str());
                 text.contains(&query)
+                    && match &group_filter {
+                        GroupFilter::All => true,
+                        GroupFilter::Ungrouped => repository.group.is_none(),
+                        GroupFilter::Named(group) => repository
+                            .group
+                            .as_ref()
+                            .is_some_and(|candidate| candidate == group),
+                    }
                     && match filter {
                         1 => ["Failed", "Skipped", "Missing folder", "Partially synced"]
                             .contains(&status),
@@ -71,7 +83,6 @@ impl Application {
             .iter()
             .map(|repository| repository.id)
             .collect();
-        self.updating.set(true);
         let rebuild = *self.rows.borrow() != ids;
         if rebuild {
             self.list.delete_all_items();
@@ -95,6 +106,10 @@ impl Application {
             };
             let values = [
                 repository.name.clone(),
+                repository
+                    .group
+                    .clone()
+                    .unwrap_or_else(|| "Ungrouped".into()),
                 status.map_or_else(|| "Not checked".into(), |value| value.status.clone()),
                 status.map_or_else(String::new, |value| value.branch.clone()),
                 schedule,
@@ -104,7 +119,7 @@ impl Application {
                 super::super::display_path(&repository.path),
             ];
             for (column, value) in values.into_iter().enumerate() {
-                // The application has a fixed six-column UI.
+                // The application has a fixed seven-column UI.
                 let column = i32::try_from(column).expect("fixed UI column index fits wx ListCtrl");
                 if self.list.get_item_text(index, column) != value {
                     self.list.set_item_text_by_column(index, column, &value);
@@ -143,8 +158,9 @@ impl Application {
             {
                 let status = statuses.get(id);
                 format!(
-                    "{}\r\nPath: {}\r\nSelected branch: {}\r\nChecked-out branch: {}\r\nUpstream: {}\r\nPush target: {}\r\nSync mode: {}\r\nLast attempt: {}\r\nLast success: {}\r\nSchedule: {}\r\nNext attempt: {}\r\n{}",
+                    "{}\r\nGroup: {}\r\nPath: {}\r\nSelected branch: {}\r\nChecked-out branch: {}\r\nUpstream: {}\r\nPush target: {}\r\nSync mode: {}\r\nLast attempt: {}\r\nLast success: {}\r\nSchedule: {}\r\nNext attempt: {}\r\n{}",
                     repository.name,
+                    repository.group.as_deref().unwrap_or("Ungrouped"),
                     super::super::display_path(&repository.path),
                     repository.branch.as_deref().unwrap_or("Current branch"),
                     status.map_or("Not checked", |value| value.branch.as_str()),
@@ -199,15 +215,22 @@ impl Application {
         if self.details.get_value() != text {
             self.details.change_value(&text);
         }
-        for id in [PROPERTIES, OPEN_FOLDER] {
+        for id in [PROPERTIES, OPEN_FOLDER, COPY_DIAGNOSTICS] {
             self.menu.enable_item(id, selected.len() == 1);
         }
         for id in [SYNC_SELECTED, REMOVE, COPY_PATH, COPY_ROWS] {
             self.menu.enable_item(id, !selected.is_empty());
         }
+        let retry_available = !self.retry_repository_ids().is_empty();
+        self.retry_selected.enable(retry_available);
+        self.menu.enable_item(RETRY_SELECTED, retry_available);
         self.sync_all.enable(!config.repositories.is_empty());
         self.menu
             .enable_item(SYNC_ALL, !config.repositories.is_empty());
+        let group_available =
+            self.selected_group() != GroupFilter::All && !self.group_repository_ids().is_empty();
+        self.sync_group.enable(group_available);
+        self.menu.enable_item(SYNC_GROUP, group_available);
         self.frame.set_status_text(
             &format!(
                 "{} repositories; {} shown; {} selected | Automatic sync {} | Startup configured {} | {}",
@@ -230,6 +253,104 @@ impl Application {
             ),
             0,
         );
+        self.update_tray_summary();
+    }
+
+    pub(super) fn update_tray_summary(&self) {
+        let config = self.config.borrow();
+        let statuses = self.statuses.borrow();
+        let queued = statuses
+            .values()
+            .filter(|status| status.in_progress && status.status == "Queued")
+            .count();
+        let syncing = statuses
+            .values()
+            .filter(|status| status.in_progress && status.status != "Queued")
+            .count();
+        let attention = statuses
+            .values()
+            .filter(|status| {
+                matches!(
+                    status.status.as_str(),
+                    "Failed" | "Missing folder" | "Partially synced" | "Skipped"
+                )
+            })
+            .count();
+        let summary = tray_summary(config.repositories.len(), syncing, queued, attention);
+        if let (Some(tray), Some(icon)) = (&self.tray, &self.tray_icon) {
+            let _ = tray.set_icon(icon, &summary);
+        }
+        if let Some(item) = self
+            .tray_menu
+            .borrow()
+            .as_ref()
+            .and_then(|menu| menu.find_item(TRAY_SUMMARY))
+        {
+            item.set_label(&summary);
+        }
+    }
+
+    pub(super) fn selected_group(&self) -> GroupFilter {
+        match self.group_filter.get_selection().unwrap_or(0) {
+            0 => GroupFilter::All,
+            1 => GroupFilter::Ungrouped,
+            index => GroupFilter::Named(
+                self.group_filter
+                    .get_string(index)
+                    .unwrap_or_else(|| "Ungrouped".into()),
+            ),
+        }
+    }
+
+    pub(super) fn group_repository_ids(&self) -> Vec<u64> {
+        let filter = self.selected_group();
+        let config = self.config.borrow();
+        config
+            .repositories
+            .iter()
+            .filter(|repository| match &filter {
+                GroupFilter::All => false,
+                GroupFilter::Ungrouped => repository.group.is_none(),
+                GroupFilter::Named(group) => repository.group.as_ref() == Some(group),
+            })
+            .map(|repository| repository.id)
+            .collect()
+    }
+
+    pub(super) fn retry_repository_ids(&self) -> Vec<u64> {
+        let statuses = self.statuses.borrow();
+        self.selected()
+            .into_iter()
+            .filter(|id| {
+                statuses.get(id).is_some_and(|status| {
+                    matches!(
+                        status.status.as_str(),
+                        "Failed" | "Missing folder" | "Partially synced" | "Skipped"
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn refresh_group_filter(&self, config: &gitnest::config::Config) {
+        let selected = self.group_filter.get_string_selection();
+        let mut items = vec!["All groups".to_owned(), "Ungrouped".to_owned()];
+        items.extend(config.group_names());
+        let current: Vec<_> = (0..self.group_filter.get_count())
+            .filter_map(|index| self.group_filter.get_string(index))
+            .collect();
+        if current == items {
+            return;
+        }
+        self.group_filter.clear();
+        for item in &items {
+            self.group_filter.append(item);
+        }
+        let selection = selected
+            .and_then(|selected| items.iter().position(|item| item == &selected))
+            .unwrap_or(0);
+        self.group_filter
+            .set_selection(u32::try_from(selection).expect("group filter choice index fits u32"));
     }
 
     pub(super) fn context_menu(&self, position: Option<Point>) {
@@ -264,15 +385,20 @@ impl Application {
         }
         let mut menu = Menu::builder()
             .append_item(SYNC_SELECTED, "Sync &Selected", "")
+            .append_item(RETRY_SELECTED, "&Retry Needs Attention", "")
             .append_item(PROPERTIES, "&Properties...", "")
             .append_item(OPEN_FOLDER, "&Open Folder", "")
             .append_item(COPY_ROWS, "&Copy", "")
             .append_item(COPY_PATH, "&Copy Path", "")
+            .append_item(COPY_DIAGNOSTICS, "Copy &Diagnostics", "")
+            .append_item(LOGS, "Open &Logs", "")
             .append_separator()
             .append_item(REMOVE, "&Remove from GitNest...", "")
             .build();
         menu.enable_item(PROPERTIES, selected.len() == 1);
         menu.enable_item(OPEN_FOLDER, selected.len() == 1);
+        menu.enable_item(COPY_DIAGNOSTICS, selected.len() == 1);
+        menu.enable_item(RETRY_SELECTED, !self.retry_repository_ids().is_empty());
         self.list.popup_menu(&mut menu, Some(position));
     }
 }

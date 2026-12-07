@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    fmt::Write as _,
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
@@ -9,12 +10,14 @@ use ::windows::Win32::Foundation::HWND;
 use wxdragon::{
     event::{MenuEvents, WxEvtHandler},
     prelude::{
-        Button, Choice, Dialog, Frame, ListCtrl, MenuBar, Notebook, TaskBarIcon, TextCtrl, Timer,
+        Bitmap, Button, Choice, Dialog, Frame, ListCtrl, Menu, MenuBar, Notebook, TaskBarIcon,
+        TextCtrl, Timer,
     },
 };
 
 use super::{
-    Announcer, BranchPicker, BranchSource, Cancellation, Config, Hotkey, Outcome, Runtime, windows,
+    Announcer, BranchPicker, BranchSource, Cancellation, Config, FailureDetail, HistoryRecord,
+    Hotkey, Outcome, Runtime, windows,
 };
 
 pub(super) const ADD: i32 = 2001;
@@ -33,8 +36,14 @@ pub(super) const RESTORE: i32 = 2013;
 pub(super) const PAUSE: i32 = 2014;
 pub(super) const COPY_ROWS: i32 = 2015;
 pub(super) const CHECK_UPDATES: i32 = 2016;
-pub(super) const COLUMNS: [&str; 6] = [
+pub(super) const SYNC_GROUP: i32 = 2017;
+pub(super) const RETRY_SELECTED: i32 = 2018;
+pub(super) const TRAY_SUMMARY: i32 = 2019;
+pub(super) const HISTORY: i32 = 2020;
+pub(super) const COPY_DIAGNOSTICS: i32 = 2021;
+pub(super) const COLUMNS: [&str; 7] = [
     "Repository",
+    "Group",
     "Status",
     "Branch",
     "Schedule",
@@ -49,6 +58,7 @@ pub(super) struct DisplayStatus {
     pub(super) upstream: String,
     pub(super) push_target: String,
     pub(super) detail: String,
+    pub(super) failure: Option<FailureDetail>,
     pub(super) progress_phase: String,
     pub(super) in_progress: bool,
     pub(super) last_attempt: Option<SystemTime>,
@@ -89,6 +99,17 @@ pub(super) struct PendingBranches {
     pub(super) remote: BranchSource,
 }
 
+pub(super) struct HistoryView {
+    pub(super) list: ListCtrl,
+    pub(super) repositories: Choice,
+    pub(super) repository_ids: Vec<Option<u64>>,
+    pub(super) groups: Choice,
+    pub(super) statuses: Choice,
+    pub(super) origins: Choice,
+    pub(super) details: TextCtrl,
+    pub(super) selected: Cell<Option<(u64, u64)>>,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum ForegroundState {
     Background,
@@ -125,10 +146,11 @@ pub(super) enum BranchSelectionState {
     Missing,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum SuccessAnnouncements {
-    Enabled,
-    Disabled,
+#[derive(Clone, Eq, PartialEq)]
+pub(super) enum GroupFilter {
+    All,
+    Ungrouped,
+    Named(String),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -207,6 +229,14 @@ impl DisplayStatus {
             outcome.message,
             outcome.duration.as_secs_f64()
         );
+        if let Some(failure) = outcome.failure.as_ref() {
+            let _ = write!(
+                self.detail,
+                "\r\nFailure category: {:?}\r\nSuggested action: {}",
+                failure.category, failure.action
+            );
+        }
+        self.failure = outcome.failure;
         self.progress_phase.clear();
     }
 }
@@ -235,14 +265,21 @@ pub(crate) struct Application {
     pub(super) runtime: RefCell<Option<Runtime>>,
     pub(super) rows: RefCell<Vec<u64>>,
     pub(super) statuses: RefCell<BTreeMap<u64, DisplayStatus>>,
+    pub(super) history: RefCell<Vec<HistoryRecord>>,
+    pub(super) history_view: RefCell<Option<HistoryView>>,
     pub(super) list: ListCtrl,
     pub(super) search: TextCtrl,
     pub(super) filter: Choice,
+    pub(super) group_filter: Choice,
     pub(super) details: TextCtrl,
     pub(super) add: Button,
     pub(super) sync_all: Button,
+    pub(super) sync_group: Button,
+    pub(super) retry_selected: Button,
     pub(super) menu: MenuBar,
     pub(super) tray: Option<TaskBarIcon>,
+    pub(super) tray_icon: Option<Bitmap>,
+    pub(super) tray_menu: RefCell<Option<Menu>>,
     pub(super) hotkey: RefCell<Option<Hotkey>>,
     pub(super) timer: RefCell<Option<Timer<Frame>>>,
     pub(super) modal: Cell<Option<Modal>>,

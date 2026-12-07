@@ -1,11 +1,11 @@
 use super::{
     ABOUT, ADD, Announcer, Application, ArtClient, ArtId, ArtProvider, BTreeMap, BoxSizer, Button,
-    CHECK_UPDATES, COPY_PATH, COPY_ROWS, Cell, Choice, Command, Config, Context, EXIT, Frame, HIDE,
-    HWND, Hotkey, LOGS, LaunchMode, ListColumnFormat, ListCtrl, ListCtrlStyle, Menu, MenuBar,
-    OPEN_FOLDER, Orientation, PAUSE, PREFERENCES, PROPERTIES, Panel, PathBuf, PendingExit,
-    PendingSearch, REMOVE, RESTORE, Rc, RefCell, Result, Runtime, SYNC_ALL, SYNC_SELECTED, Size,
-    SizerFlag, StartupPreference, StaticText, TaskBarIcon, TextCtrl, TextCtrlStyle, WxWidget,
-    startup_mode, windows,
+    CHECK_UPDATES, COPY_DIAGNOSTICS, COPY_PATH, COPY_ROWS, Cell, Choice, Command, Config, Context,
+    EXIT, Frame, HIDE, HISTORY, HWND, Hotkey, LOGS, LaunchMode, ListColumnFormat, ListCtrl,
+    ListCtrlStyle, Menu, MenuBar, OPEN_FOLDER, Orientation, PAUSE, PREFERENCES, PROPERTIES, Panel,
+    PathBuf, PendingExit, PendingSearch, REMOVE, RESTORE, RETRY_SELECTED, Rc, RefCell, Result,
+    Runtime, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED, Size, SizerFlag, StartupPreference, StaticText,
+    TRAY_SUMMARY, TaskBarIcon, TextCtrl, TextCtrlStyle, WxWidget, startup_mode, windows,
 };
 
 fn menu() -> MenuBar {
@@ -49,9 +49,19 @@ fn menu() -> MenuBar {
                     "Synchronize selected repositories",
                 )
                 .append_item(
+                    RETRY_SELECTED,
+                    "Retry &Needs Attention",
+                    "Retry selected repositories with failed or skipped results",
+                )
+                .append_item(
                     SYNC_ALL,
                     "Sync &All Repositories\tCtrl+Shift+R",
                     "Synchronize all registered repositories",
+                )
+                .append_item(
+                    SYNC_GROUP,
+                    "Sync Current &Group",
+                    "Synchronize repositories in the selected group",
                 )
                 .append_separator()
                 .append_item(
@@ -66,6 +76,16 @@ fn menu() -> MenuBar {
         .append(
             Menu::builder()
                 .append_item(LOGS, "Open &Logs", "Open portable log folder")
+                .append_item(
+                    HISTORY,
+                    "Synchronization &History...",
+                    "View recent synchronization history",
+                )
+                .append_item(
+                    COPY_DIAGNOSTICS,
+                    "Copy &Diagnostics",
+                    "Copy selected synchronization diagnostics",
+                )
                 .append_item(
                     CHECK_UPDATES,
                     "Check for &Updates...",
@@ -113,6 +133,11 @@ impl Application {
         }
         filter.set_selection(0);
         filter.set_accessibility_label("Status filter");
+        let group_label = StaticText::builder(&panel).with_label("&Group:").build();
+        let group_filter = Choice::builder(&panel).build();
+        group_filter.append("All groups");
+        group_filter.set_selection(0);
+        group_filter.set_accessibility_label("Repository group filter");
         filters.add(
             &search_label,
             0,
@@ -127,6 +152,13 @@ impl Application {
             6,
         );
         filters.add(&filter, 0, SizerFlag::All, 6);
+        filters.add(
+            &group_label,
+            0,
+            SizerFlag::All | SizerFlag::AlignCenterVertical,
+            6,
+        );
+        filters.add(&group_filter, 0, SizerFlag::All, 6);
         layout.add_sizer(&filters, 0, SizerFlag::Expand, 0);
         let list = ListCtrl::builder(&panel)
             .with_style(ListCtrlStyle::Report)
@@ -134,6 +166,7 @@ impl Application {
         list.set_accessibility_label("Repositories");
         for (column, (label, width)) in [
             ("Repository", 180),
+            ("Group", 100),
             ("Status", 150),
             ("Branch", 100),
             ("Schedule", 160),
@@ -143,7 +176,7 @@ impl Application {
         .into_iter()
         .enumerate()
         {
-            // The fixed six-column layout is bounded by wxDragon's i64 index API.
+            // The fixed seven-column layout is bounded by wxDragon's i64 index API.
             let column = i64::try_from(column).expect("fixed UI column index fits i64");
             list.insert_column(
                 column,
@@ -177,8 +210,16 @@ impl Application {
         let sync_all = Button::builder(&panel)
             .with_label("Sync &All Repositories")
             .build();
+        let sync_group = Button::builder(&panel)
+            .with_label("Sync &Current Group")
+            .build();
+        let retry_selected = Button::builder(&panel)
+            .with_label("&Retry Needs Attention")
+            .build();
         actions.add(&add, 0, SizerFlag::All, 8);
         actions.add_stretch_spacer(1);
+        actions.add(&retry_selected, 0, SizerFlag::All, 8);
+        actions.add(&sync_group, 0, SizerFlag::All, 8);
         actions.add(&sync_all, 0, SizerFlag::All, 8);
         layout.add_sizer(&actions, 0, SizerFlag::Expand, 0);
         panel.set_sizer(layout, true);
@@ -203,8 +244,10 @@ impl Application {
             }
         });
         menu.enable_item(HIDE, tray.is_some());
+        let mut tray_menu_owner = None;
         if let Some(tray) = tray.as_ref() {
             let mut tray_menu = Menu::builder()
+                .append_item(TRAY_SUMMARY, "GitNest is idle", "")
                 .append_item(RESTORE, "&Open GitNest", "Open the main window")
                 .append_item(
                     SYNC_ALL,
@@ -219,7 +262,9 @@ impl Application {
                 .append_separator()
                 .append_item(EXIT, "E&xit", "Stop GitNest")
                 .build();
+            tray_menu.enable_item(TRAY_SUMMARY, false);
             tray.set_popup_menu(&mut tray_menu);
+            tray_menu_owner = Some(tray_menu);
         }
         let runtime = match Runtime::start(root.clone(), config.clone()) {
             Ok(runtime) => runtime,
@@ -231,6 +276,7 @@ impl Application {
                 return Err(error);
             }
         };
+        let tray_icon = if tray.is_some() { icon } else { None };
         let app = Rc::new(Self {
             frame,
             config: RefCell::new(config),
@@ -238,14 +284,21 @@ impl Application {
             runtime: RefCell::new(Some(runtime)),
             rows: RefCell::new(Vec::new()),
             statuses: RefCell::new(BTreeMap::new()),
+            history: RefCell::new(Vec::new()),
+            history_view: RefCell::new(None),
             list,
             search,
             filter,
+            group_filter,
             details,
             add,
             sync_all,
+            sync_group,
+            retry_selected,
             menu,
             tray,
+            tray_icon,
+            tray_menu: RefCell::new(tray_menu_owner),
             hotkey: RefCell::new(None),
             timer: RefCell::new(None),
             modal: Cell::new(None),

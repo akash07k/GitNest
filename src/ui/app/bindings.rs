@@ -1,7 +1,7 @@
 use super::{
     ADD, Application, ButtonEvents, COPY_ROWS, ContextList, EXIT, EventType, ListItemState,
-    MenuEvents, PREFERENCES, PROPERTIES, REMOVE, Rc, SYNC_ALL, Timer, WXK_DELETE,
-    WXK_NUMPAD_DELETE, WxEvtHandler, WxWidget,
+    MenuEvents, PREFERENCES, PROPERTIES, REMOVE, RETRY_SELECTED, Rc, SYNC_ALL, SYNC_GROUP, Timer,
+    WXK_DELETE, WXK_NUMPAD_DELETE, WxEvtHandler, WxWidget,
 };
 
 impl Application {
@@ -39,6 +39,18 @@ impl Application {
             }
         });
         let weak = Rc::downgrade(self);
+        self.sync_group.on_click(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.command(SYNC_GROUP);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.retry_selected.on_click(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.command(RETRY_SELECTED);
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.search.on_text_changed(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.refresh();
@@ -48,6 +60,15 @@ impl Application {
         let weak = Rc::downgrade(self);
         self.filter.on_selection_changed(move |_| {
             if let Some(app) = weak.upgrade() {
+                app.refresh();
+                app.schedule_search_announcement();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.group_filter.on_selection_changed(move |_| {
+            if let Some(app) = weak.upgrade()
+                && !app.updating.get()
+            {
                 app.refresh();
                 app.schedule_search_announcement();
             }
