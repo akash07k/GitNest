@@ -313,8 +313,24 @@ pub struct RemoteBranches {
 /// Policy for a sync attempt; an absent branch follows the currently checked-out branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncPolicy {
+    pub pull: bool,
     pub push: bool,
     pub branch: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncPreview {
+    pub mode: crate::config::SyncMode,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub push_target: Option<String>,
+    pub incoming_commits: u32,
+    pub outgoing_commits: u32,
+    pub dirty: bool,
+    pub planned_pull: bool,
+    pub planned_push: bool,
+    pub blocker: Option<String>,
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -334,10 +350,12 @@ impl SyncPolicyGate {
             .repositories
             .iter()
             .map(|repository| {
+                let mode = config.effective_sync_mode(repository);
                 (
                     repository.id,
                     SyncPolicy {
-                        push: config.settings.push && repository.push,
+                        pull: mode.pulls(),
+                        push: mode.pushes(),
                         branch: repository.branch.clone(),
                     },
                 )
@@ -402,6 +420,13 @@ struct PushPlan {
 struct PreparedPush {
     plan: Option<PushPlan>,
     skip: Option<&'static str>,
+}
+
+struct FetchContext {
+    policy: SyncPolicy,
+    branch: String,
+    original: String,
+    worktree: SyncWorktree,
 }
 
 struct ApplyContext<'a> {

@@ -13,9 +13,10 @@ use wxdragon::{
 use super::{
     ABOUT, ADD, Application, BranchPicker, BranchSource, CHECK_UPDATES, COLUMNS, COPY_DIAGNOSTICS,
     COPY_PATH, COPY_ROWS, Cancellation, Command, Config, EXIT, GroupFilter, HIDE, HISTORY, Hotkey,
-    LOGS, OPEN_FOLDER, PAUSE, PREFERENCES, PROPERTIES, PendingBranches, PendingRegistration,
-    Priority, REMOVE, RESTORE, RETRY_SELECTED, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED, SaveKind,
-    StartupPreference, format_copied_rows, startup_mode, windows,
+    LOGS, OPEN_FOLDER, PAUSE, PREFERENCES, PROPERTIES, PendingBranches, PendingPreview,
+    PendingRegistration, PreviewAction, Priority, REMOVE, RESTORE, RETRY_SELECTED, SYNC_ALL,
+    SYNC_GROUP, SYNC_SELECTED, SaveKind, StartupPreference, format_copied_rows, startup_mode,
+    windows,
 };
 
 impl Application {
@@ -258,7 +259,7 @@ impl Application {
             SYNC_SELECTED => {
                 let selected = self.selected();
                 if !selected.is_empty() {
-                    self.send(Command::Sync(selected));
+                    self.preview_sync(selected, PreviewAction::Sync);
                 }
             }
             RETRY_SELECTED => {
@@ -270,7 +271,7 @@ impl Application {
                         Priority::Ordered,
                     );
                 } else {
-                    self.send(Command::Retry(selected));
+                    self.preview_sync(selected, PreviewAction::Retry);
                 }
             }
             SYNC_ALL => {
@@ -281,7 +282,7 @@ impl Application {
                     .iter()
                     .map(|repository| repository.id)
                     .collect();
-                self.send(Command::Sync(ids));
+                self.preview_sync(ids, PreviewAction::Sync);
             }
             SYNC_GROUP => {
                 if self.group_repository_ids().is_empty() {
@@ -296,8 +297,9 @@ impl Application {
                         GroupFilter::Ungrouped => Some(None),
                         GroupFilter::Named(group) => Some(Some(group)),
                     };
-                    if let Some(group) = group {
-                        self.send(Command::SyncGroup(group));
+                    if let Some(_group) = group {
+                        let ids = self.group_repository_ids();
+                        self.preview_sync(ids, PreviewAction::Sync);
                     }
                 }
             }
@@ -418,6 +420,31 @@ impl Application {
                 self.exit_application();
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn preview_sync(&self, ids: Vec<u64>, action: PreviewAction) {
+        if ids.is_empty() {
+            self.announce(
+                "No repositories are eligible for a sync preview.",
+                "gitnest.preview",
+                Priority::Ordered,
+            );
+            return;
+        }
+        self.pending_preview.replace(Some(PendingPreview {
+            ids: ids.clone(),
+            action,
+        }));
+        if let Err(error) = self.send_result(Command::Preview(ids)) {
+            self.pending_preview.take();
+            self.report_error(&format!("{error:#}"));
+        } else {
+            self.announce(
+                "Preparing synchronization preview.",
+                "gitnest.preview",
+                Priority::Ordered,
+            );
         }
     }
 }

@@ -1,14 +1,15 @@
 use super::{
     Arc, AtomicBool, AtomicUsize, Cancellation, Config, Context, Git, HashMap, HashSet,
     HistoryRecord, HistoryStore, JoinHandle, Mutex, NotificationPolicy, Ordering, Outcome, PathBuf,
-    Receiver, RemoteBranches, Request, Result, SyncPolicyGate, SyncSender, SyncWindow, SystemTime,
-    TrySendError, VecDeque, Worker, bail, config, ensure, logging, mpsc, thread,
+    Receiver, RemoteBranches, Request, Result, SyncPolicyGate, SyncPreview, SyncSender, SyncWindow,
+    SystemTime, TrySendError, VecDeque, Worker, bail, config, ensure, logging, mpsc, thread,
 };
 
 /// UI requests; registrations require a fresh operation token and an empty Sync means all repositories.
 #[derive(Clone, Debug)]
 pub enum Command {
     Sync(Vec<u64>),
+    Preview(Vec<u64>),
     Retry(Vec<u64>),
     SyncGroup(Option<String>),
     AddExisting {
@@ -53,6 +54,13 @@ pub enum Command {
     Remove(Vec<u64>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewItem {
+    pub id: u64,
+    pub name: String,
+    pub preview: SyncPreview,
+}
+
 /// Worker results, consumed by the main thread without transporting any GUI handles.
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -60,6 +68,15 @@ pub enum Event {
     HistorySnapshot(Vec<HistoryRecord>),
     HistoryAdded(HistoryRecord),
     ActionAcknowledged(String),
+    PreviewStarted {
+        count: usize,
+    },
+    PreviewReady(Vec<PreviewItem>),
+    PreviewFailed {
+        id: u64,
+        name: String,
+        message: String,
+    },
     Status {
         id: u64,
         outcome: Outcome,

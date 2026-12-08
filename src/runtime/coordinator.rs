@@ -1,12 +1,13 @@
 use super::{
     Arc, AtomicBool, AtomicUsize, Attempt, Cancellation, Command, Config, ErrorSource, Event, Git,
     HashMap, HashSet, HistoryOrigin, HistoryRecord, HistoryStore, Instant, JoinHandle, Mutex,
-    Ordering, Outcome, PROGRESS_QUEUE_CAPACITY, PathBuf, Phase, QueueResult, Receiver,
+    Ordering, Outcome, PROGRESS_QUEUE_CAPACITY, PathBuf, Phase, PreviewItem, QueueResult, Receiver,
     RecvTimeoutError, RegistrationResult, Result, Status, SyncPolicy, SyncPolicyGate, SystemTime,
     VecDeque, canonical_key, deferred_deadline, ensure, logging, mpsc, thread,
 };
 
 mod completions;
+mod preview;
 
 #[derive(Debug)]
 pub(super) enum Request {
@@ -119,7 +120,10 @@ impl Worker {
                     let command = *command;
                     if matches!(
                         command,
-                        Command::Sync(_) | Command::Retry(_) | Command::SyncGroup(_)
+                        Command::Sync(_)
+                            | Command::Preview(_)
+                            | Command::Retry(_)
+                            | Command::SyncGroup(_)
                     ) {
                         if let Err(error) = self.handle_async(command) {
                             self.error(ErrorSource::Operation, &error);
@@ -196,6 +200,9 @@ impl Worker {
     }
 
     pub(super) fn handle_async(&mut self, command: Command) -> Result<()> {
+        if let Command::Preview(ids) = command {
+            return self.handle_preview(ids);
+        }
         let (ids, label) = match command {
             Command::Sync(ids) => (ids, "Synchronization".to_owned()),
             Command::Retry(ids) => (ids, "Retry".to_owned()),
@@ -405,8 +412,10 @@ impl Worker {
                 .unwrap_or_else(|_| canonical_key(&repository.path));
             let cancellation = Cancellation::new();
             let combined = cancellation.combined_with(&self.shutdown);
+            let mode = self.config.effective_sync_mode(&repository);
             let policy = SyncPolicy {
-                push: self.config.settings.push && repository.push,
+                pull: mode.pulls(),
+                push: mode.pushes(),
                 branch: repository.branch,
             };
             let automatic = matches!(attempt, Attempt::Automatic);

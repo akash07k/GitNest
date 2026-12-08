@@ -7,10 +7,19 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use gitnest::config::{
-    NotificationPolicy, SyncWeekday, SyncWindow, format_clock_time, parse_clock_time,
-};
+use gitnest::config::{SyncWeekday, SyncWindow, format_clock_time, parse_clock_time};
 use wxdragon::prelude::*;
+
+mod policies;
+mod preview;
+mod update;
+
+pub(super) use policies::{
+    NotificationPolicyScope, SyncModeScope, notification_policy_choice,
+    selected_notification_policy, selected_sync_mode, sync_mode_choice,
+};
+pub(super) use preview::confirm_sync_preview;
+pub(super) use update::confirm_update;
 
 const LOAD_LOCAL_BRANCHES_ID: i32 = 6200;
 const LOAD_REMOTE_BRANCHES_ID: i32 = 6201;
@@ -352,64 +361,6 @@ pub(super) fn footer(dialog: Dialog, sizer: BoxSizer, label: &str) -> (Button, B
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum NotificationPolicyScope {
-    Global,
-    Repository,
-}
-
-pub(super) fn notification_policy_choice(
-    parent: &impl WxWidget,
-    sizer: BoxSizer,
-    scope: NotificationPolicyScope,
-    current: Option<NotificationPolicy>,
-) -> Choice {
-    let label = StaticText::builder(parent)
-        .with_label("&Automatic sync notifications:")
-        .build();
-    let choice = Choice::builder(parent).build();
-    if scope == NotificationPolicyScope::Repository {
-        choice.append("Use global policy");
-    }
-    choice.append("Attention only");
-    choice.append("All results");
-    choice.append("Off");
-    let offset = usize::from(scope == NotificationPolicyScope::Repository);
-    let index = match current {
-        None if scope == NotificationPolicyScope::Repository => 0,
-        Some(NotificationPolicy::Attention) | None => offset,
-        Some(NotificationPolicy::All) => offset + 1,
-        Some(NotificationPolicy::Off) => offset + 2,
-    };
-    choice.set_selection(u32::try_from(index).expect("notification policy index fits u32"));
-    choice.set_accessibility_label("Automatic sync notifications");
-    sizer.add(&label, 0, SizerFlag::All, 6);
-    sizer.add(
-        &choice,
-        0,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
-        6,
-    );
-    choice
-}
-
-pub(super) fn selected_notification_policy(
-    choice: Choice,
-    scope: NotificationPolicyScope,
-) -> Option<NotificationPolicy> {
-    let selected = choice.get_selection().unwrap_or_default();
-    match (scope, selected) {
-        (NotificationPolicyScope::Repository, 0) => None,
-        (NotificationPolicyScope::Repository, 1) | (NotificationPolicyScope::Global, 0) => {
-            Some(NotificationPolicy::Attention)
-        }
-        (NotificationPolicyScope::Repository, 2) | (NotificationPolicyScope::Global, 1) => {
-            Some(NotificationPolicy::All)
-        }
-        _ => Some(NotificationPolicy::Off),
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum SyncWindowScope {
     Global,
     Repository,
@@ -581,56 +532,4 @@ pub(super) fn error(parent: &dyn WxWidget, message: &str) {
         .with_style(MessageDialogStyle::OK | MessageDialogStyle::IconError)
         .build();
     dialog.show_modal();
-}
-
-const DOWNLOAD_UPDATE_LABEL: &str = "&Download && restart";
-const LATER_UPDATE_LABEL: &str = "&Later";
-
-pub(super) fn confirm_update(parent: &impl WxWidget, version: &str, release_notes: &str) -> bool {
-    let dialog = Dialog::builder(parent, "Update GitNest")
-        .with_size(640, 480)
-        .build();
-    let layout = BoxSizer::builder(Orientation::Vertical).build();
-    let summary = StaticText::builder(&dialog)
-        .with_label(&format!(
-            "GitNest {version} is available. Download it and restart now?"
-        ))
-        .build();
-    layout.add(&summary, 0, SizerFlag::All, 8);
-    let label = StaticText::builder(&dialog)
-        .with_label("What's new")
-        .build();
-    layout.add(&label, 0, SizerFlag::All, 8);
-    let notes = TextCtrl::builder(&dialog)
-        .with_style(TextCtrlStyle::MultiLine | TextCtrlStyle::ReadOnly)
-        .with_value(release_notes)
-        .build();
-    notes.set_accessibility_label("GitNest release notes");
-    layout.add(
-        &notes,
-        1,
-        SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
-        8,
-    );
-    let (download, later) = footer(dialog, layout, DOWNLOAD_UPDATE_LABEL);
-    download.set_accessibility_label("Download and restart");
-    later.set_label(LATER_UPDATE_LABEL);
-    later.set_accessibility_label("Later");
-    dialog.set_sizer(layout, true);
-    dialog.centre();
-    let confirmed = dialog.show_modal() == ID_OK;
-    dialog.destroy();
-    confirmed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{DOWNLOAD_UPDATE_LABEL, LATER_UPDATE_LABEL};
-
-    #[test]
-    fn update_dialog_buttons_have_mnemonics() {
-        assert!(DOWNLOAD_UPDATE_LABEL.starts_with('&'));
-        assert!(DOWNLOAD_UPDATE_LABEL.contains("&&"));
-        assert!(LATER_UPDATE_LABEL.starts_with('&'));
-    }
 }

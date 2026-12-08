@@ -7,12 +7,13 @@ use wxdragon::prelude::{
 
 use super::{
     Application, BranchSelectionState, BranchSource, Command, DialogState, EXIT, ErrorSource,
-    ForegroundState, HotkeyChord, Instant, NotificationPolicy, Phase, Priority, RegistrationResult,
-    Runtime, RuntimeEvent, SaveKind, Status, SyncAttention, SyncOrigin, UpdateResult,
-    branch_load_message, dialogs, format_time, hotkey_exits, progress_phase,
+    ForegroundState, HotkeyChord, Instant, NotificationPolicy, Phase, PreviewAction, Priority,
+    RegistrationResult, Runtime, RuntimeEvent, SaveKind, Status, SyncAttention, SyncOrigin,
+    UpdateResult, branch_load_message, dialogs, format_time, hotkey_exits, progress_phase,
     should_announce_status, should_show_sync_balloon, windows,
 };
 
+mod preview;
 mod sync_status;
 
 impl Application {
@@ -164,7 +165,14 @@ impl Application {
                         SaveKind::Preferences(_) => "Preferences saved.",
                         SaveKind::Configuration => "Settings saved.",
                     };
-                    self.announce(announcement, "gitnest.settings", Priority::Ordered);
+                    if matches!(kind, SaveKind::Preferences(_)) {
+                        let mode = self.config.borrow().global_sync_mode();
+                        let announcement =
+                            format!("{announcement} Global sync policy: {}.", mode.label());
+                        self.announce(&announcement, "gitnest.settings", Priority::Ordered);
+                    } else {
+                        self.announce(announcement, "gitnest.settings", Priority::Ordered);
+                    }
                     if matches!(kind, SaveKind::Removal) {
                         if self.list.get_item_count() > 0 {
                             self.list.set_focus();
@@ -219,6 +227,9 @@ impl Application {
                 self.frame.set_status_text(&message, 0);
                 self.announce(&message, "gitnest.sync", Priority::Ordered);
             }
+            event @ (RuntimeEvent::PreviewStarted { .. }
+            | RuntimeEvent::PreviewReady(_)
+            | RuntimeEvent::PreviewFailed { .. }) => self.handle_preview_event(event),
             RuntimeEvent::Added { id } => {
                 self.search.change_value("");
                 self.filter.set_selection(0);

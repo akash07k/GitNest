@@ -1,7 +1,9 @@
 //! A single command worker with deadline-driven scheduling and transactional configuration updates.
 
 use crate::config::{Config, NotificationPolicy, Repository, SyncWeekday, SyncWindow};
-use crate::git::{Cancellation, Git, Outcome, RemoteBranches, Status, SyncPolicy, SyncPolicyGate};
+use crate::git::{
+    Cancellation, Git, Outcome, RemoteBranches, Status, SyncPolicy, SyncPolicyGate, SyncPreview,
+};
 use crate::history::{HistoryOrigin, HistoryRecord, HistoryStore};
 use crate::{config, logging, updates};
 use anyhow::{Context, Result, bail, ensure};
@@ -18,7 +20,9 @@ mod commands;
 mod coordinator;
 mod scheduling;
 
-pub use api::{Command, ErrorSource, Event, Phase, RegistrationResult, Runtime, UpdateResult};
+pub use api::{
+    Command, ErrorSource, Event, Phase, PreviewItem, RegistrationResult, Runtime, UpdateResult,
+};
 #[cfg(test)]
 use commands::NewRepository;
 #[cfg(test)]

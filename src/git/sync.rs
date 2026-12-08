@@ -1,8 +1,8 @@
 use super::{
-    ApplyContext, Cancellation, Context, FailureCategory, FailureDetail, FetchPlan, Git, Instant,
-    Interrupted, Outcome, Path, PreparedPush, PushPlan, Result, Status, SyncDecision, SyncPolicy,
-    SyncPolicyGate, SyncState, SyncWorktree, SystemTime, WorktreeState, bail, config, ensure,
-    logging,
+    ApplyContext, Cancellation, Context, FailureCategory, FailureDetail, FetchContext, FetchPlan,
+    Git, Instant, Interrupted, Outcome, Path, PreparedPush, PushPlan, Result, Status, SyncDecision,
+    SyncPolicy, SyncPolicyGate, SyncState, SyncWorktree, SystemTime, WorktreeState, bail, config,
+    ensure, logging,
 };
 
 mod entry;
@@ -10,63 +10,6 @@ mod entry;
 mod tests;
 
 impl Git {
-    fn failure_detail(
-        status: Status,
-        message: &str,
-        category: Option<FailureCategory>,
-    ) -> Option<FailureDetail> {
-        let category = category.or_else(|| match status {
-            Status::UpToDate | Status::Updated => None,
-            Status::Partial => Some(FailureCategory::DirtyWorktree),
-            Status::Skipped => Some(Self::classify_skipped(message)),
-            Status::Failed => Some(Self::classify_failure(message)),
-            Status::Missing => Some(FailureCategory::Filesystem),
-            Status::Cancelled => Some(FailureCategory::Cancelled),
-        })?;
-        Some(FailureDetail {
-            category,
-            action: category.action().to_owned(),
-            technical: message.to_owned(),
-        })
-    }
-
-    fn classify_failure(message: &str) -> FailureCategory {
-        let message = message.to_ascii_lowercase();
-        if message.contains("timed out") {
-            FailureCategory::Timeout
-        } else if message.contains("authenticate") || message.contains("credential") {
-            FailureCategory::Authentication
-        } else if message.contains("connect")
-            || message.contains("network")
-            || message.contains("remote")
-        {
-            FailureCategory::Connectivity
-        } else if message.contains("configuration") || message.contains("config") {
-            FailureCategory::Configuration
-        } else {
-            FailureCategory::Other
-        }
-    }
-
-    fn classify_skipped(message: &str) -> FailureCategory {
-        let message = message.to_ascii_lowercase();
-        if message.contains("dirty") || message.contains("worktree changed") {
-            FailureCategory::DirtyWorktree
-        } else if message.contains("diverged") || message.contains("divergent") {
-            FailureCategory::Divergence
-        } else if message.contains("push destination") {
-            FailureCategory::PushDestination
-        } else if message.contains("upstream") {
-            FailureCategory::Upstream
-        } else if message.contains("branch") || message.contains("head") {
-            FailureCategory::Branch
-        } else if message.contains("interrupted") || message.contains("operation") {
-            FailureCategory::RepositoryState
-        } else {
-            FailureCategory::Other
-        }
-    }
-
     fn sync_inner(
         &self,
         path: &Path,
@@ -166,6 +109,13 @@ impl Git {
         let worktree = match self.worktree_state(path, cancellation)? {
             WorktreeState::Clean => SyncWorktree::Clean,
             WorktreeState::Dirty if policy.push => SyncWorktree::Dirty,
+            WorktreeState::Dirty if policy.pull => {
+                state.failure = Some(FailureCategory::DirtyWorktree);
+                return Ok(SyncDecision::Finished(
+                    Status::Skipped,
+                    "tracked, untracked, or submodule changes; commit or clean them using installed Git".into(),
+                ));
+            }
             WorktreeState::Dirty => {
                 state.failure = Some(FailureCategory::DirtyWorktree);
                 return Ok(SyncDecision::Finished(
@@ -188,18 +138,32 @@ impl Git {
             ));
         }
         let original = original.stdout.trim().to_owned();
-        self.fetch_upstream(path, branch, original, worktree, cancellation, state)
+        self.fetch_upstream(
+            path,
+            FetchContext {
+                policy: policy.clone(),
+                branch,
+                original,
+                worktree,
+            },
+            cancellation,
+            state,
+        )
     }
 
     fn fetch_upstream(
         &self,
         path: &Path,
-        branch: String,
-        original: String,
-        worktree: SyncWorktree,
+        context: FetchContext,
         cancellation: &Cancellation,
         state: &mut SyncState,
     ) -> Result<SyncDecision<FetchPlan>> {
+        let FetchContext {
+            policy,
+            branch,
+            original,
+            worktree,
+        } = context;
         let dirty = worktree == SyncWorktree::Dirty;
         let full_upstream = self.run_strings(
             Some(path),
@@ -268,10 +232,12 @@ impl Git {
             )?
             .trim()
             .to_owned();
-        let upstream_ahead = original != target
+        let upstream_ahead = policy.pull
+            && original != target
             && !self.ancestor(path, &target, &original, cancellation)?
             && self.ancestor(path, &original, &target, cancellation)?;
-        if original != target
+        if policy.pull
+            && original != target
             && !upstream_ahead
             && !self.ancestor(path, &target, &original, cancellation)?
         {
@@ -383,7 +349,7 @@ impl Git {
             ));
         }
         let mut pulled = false;
-        if fetch.upstream_ahead && !fetch.dirty {
+        if policy.pull && fetch.upstream_ahead && !fetch.dirty {
             match self.worktree_state(path, cancellation)? {
                 WorktreeState::Clean => {}
                 WorktreeState::Dirty => {

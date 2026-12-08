@@ -53,8 +53,9 @@ use model::{
     ABOUT, ADD, BranchSelectionState, CHECK_UPDATES, COLUMNS, COPY_DIAGNOSTICS, COPY_PATH,
     COPY_ROWS, ContextList, DialogState, EXIT, ForegroundState, GroupFilter, HIDE, HISTORY,
     HistoryView, HotkeyChord, LOGS, Modal, OPEN_FOLDER, PAUSE, PREFERENCES, PROPERTIES,
-    PendingBranches, PendingExit, PendingRegistration, PendingSearch, PreparedPreferences, REMOVE,
-    RESTORE, RETRY_SELECTED, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED, SaveKind, StartupPreference,
-    SyncAttention, SyncOrigin, TRAY_SUMMARY, is_in_progress,
+    PendingBranches, PendingExit, PendingPreview, PendingRegistration, PendingSearch,
+    PreparedPreferences, PreviewAction, REMOVE, RESTORE, RETRY_SELECTED, SYNC_ALL, SYNC_GROUP,
+    SYNC_SELECTED, SaveKind, StartupPreference, SyncAttention, SyncOrigin, TRAY_SUMMARY,
+    is_in_progress,
 };
 pub(crate) use model::{Application, LaunchMode};

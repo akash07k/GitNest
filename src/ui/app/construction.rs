@@ -305,6 +305,7 @@ impl Application {
             pending_save: RefCell::new(None),
             pending_registration: RefCell::new(None),
             pending_branches: RefCell::new(None),
+            pending_preview: RefCell::new(None),
             last_focus: Cell::new(None),
             updating: Cell::new(false),
             busy: Cell::new(false),

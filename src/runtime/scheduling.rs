@@ -35,8 +35,10 @@ impl Worker {
         else {
             return;
         };
+        let mode = self.config.effective_sync_mode(repository);
         let policy = SyncPolicy {
-            push: self.config.settings.push && repository.push,
+            pull: mode.pulls(),
+            push: mode.pushes(),
             branch: repository.branch.clone(),
         };
         let mut outcome = self

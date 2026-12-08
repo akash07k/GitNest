@@ -111,6 +111,18 @@ pub(super) struct HistoryView {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PreviewAction {
+    Sync,
+    Retry,
+}
+
+#[derive(Clone)]
+pub(super) struct PendingPreview {
+    pub(super) ids: Vec<u64>,
+    pub(super) action: PreviewAction,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum ForegroundState {
     Background,
     Foreground,
@@ -286,6 +298,7 @@ pub(crate) struct Application {
     pub(super) pending_save: RefCell<Option<SaveKind>>,
     pub(super) pending_registration: RefCell<Option<PendingRegistration>>,
     pub(super) pending_branches: RefCell<Option<PendingBranches>>,
+    pub(super) pending_preview: RefCell<Option<PendingPreview>>,
     pub(super) last_focus: Cell<Option<HWND>>,
     pub(super) updating: Cell<bool>,
     pub(super) busy: Cell<bool>,
