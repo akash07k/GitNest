@@ -231,6 +231,8 @@ reported without blocking startup or synchronization.
 | Exit | Ctrl+Alt+X |
 | Sync selected | Ctrl+R |
 | Sync all | Ctrl+Shift+R |
+| Download update and restart | Alt+D in the update confirmation |
+| Defer update | Alt+L in the update confirmation |
 | Properties | Enter, Alt+Enter, or double-click |
 | History | Help menu > Synchronization History |
 | Remove selected | Delete in the repository list |

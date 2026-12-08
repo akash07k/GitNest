@@ -583,6 +583,9 @@ pub(super) fn error(parent: &dyn WxWidget, message: &str) {
     dialog.show_modal();
 }
 
+const DOWNLOAD_UPDATE_LABEL: &str = "&Download && restart";
+const LATER_UPDATE_LABEL: &str = "&Later";
+
 pub(super) fn confirm_update(parent: &impl WxWidget, version: &str, release_notes: &str) -> bool {
     let dialog = Dialog::builder(parent, "Update GitNest")
         .with_size(640, 480)
@@ -609,11 +612,25 @@ pub(super) fn confirm_update(parent: &impl WxWidget, version: &str, release_note
         SizerFlag::Expand | SizerFlag::Left | SizerFlag::Right,
         8,
     );
-    let (_download, later) = footer(dialog, layout, "Download && restart");
-    later.set_label("Later");
+    let (download, later) = footer(dialog, layout, DOWNLOAD_UPDATE_LABEL);
+    download.set_accessibility_label("Download and restart");
+    later.set_label(LATER_UPDATE_LABEL);
+    later.set_accessibility_label("Later");
     dialog.set_sizer(layout, true);
     dialog.centre();
     let confirmed = dialog.show_modal() == ID_OK;
     dialog.destroy();
     confirmed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DOWNLOAD_UPDATE_LABEL, LATER_UPDATE_LABEL};
+
+    #[test]
+    fn update_dialog_buttons_have_mnemonics() {
+        assert!(DOWNLOAD_UPDATE_LABEL.starts_with('&'));
+        assert!(DOWNLOAD_UPDATE_LABEL.contains("&&"));
+        assert!(LATER_UPDATE_LABEL.starts_with('&'));
+    }
 }
