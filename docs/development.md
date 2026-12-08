@@ -103,7 +103,8 @@ the replacement, including when the old copy has a modal dialog open. This is
 useful when testing a development build beside an installed release.
 
 The 0.2 native smoke also verifies group/filter controls, retry and group-sync
-buttons, and the complete History dialog.
+buttons, and the complete History dialog. It also verifies the global
+Synchronization policy preference.
 
 Run accessibility proofs from PowerShell 7 so the desktop cue dependency and
 native UI Automation remain available:
@@ -118,9 +119,9 @@ $listener = Get-ChildItem .\target\debug\build\gitnest\*\out\uia_notifications-*
 
 `accessibility_ui.ps1` verifies foreground UIA delivery/suppression, clipboard
 paths, 0.2 notification/window persistence, modal protection, and exit focus.
-`branch_uia.ps1` verifies branch loading, History, group sync, retry, queued
-sync, and manual update outcomes with the real UIA event source. Run each script
-serially because both reserve native controls and a global test hotkey.
+`branch_uia.ps1` verifies branch loading, History, group sync, preview, retry,
+queued sync, and manual update outcomes with the real UIA event source. Run each
+script serially because both reserve native controls and a global test hotkey.
 
 These tests require an interactive Windows session. They create isolated
 configuration roots and use a reserved hotkey, but should still not run while

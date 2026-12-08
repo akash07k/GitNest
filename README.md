@@ -52,6 +52,11 @@ committing, branching, and authentication to installed Git.
   and **Sync Current Group**.
 - **Retry and quick actions** for failed, missing, partial, or skipped results,
   including Open Folder, Copy Diagnostics, and Open Logs.
+- **Selective sync policy** with Pull only, Push only, and Two-way modes at global
+  and per-repository scope.
+- **Sync preview** before manual Sync, Retry, and group actions. The preview
+  shows policy, incoming/outgoing commits, branch/upstream, push target, dirty
+  state, and blockers without changing worktree files or history.
 - **Synchronization history** with the latest 100 attempts per repository,
   historical group snapshots, filters, and copyable details.
 - **Sync windows** with global or per-repository local-time weekday ranges,
@@ -134,6 +139,16 @@ Automatic synchronization runs every **30 minutes** by default. Configure the
 global interval in Preferences and repository-specific schedules in Properties.
 Manual synchronization remains available when automatic synchronization is
 disabled.
+
+Manual Sync, Retry, Sync All, and Sync Group open a preview first. Review the
+selected branch, incoming/outgoing commits, push destination, and blockers;
+choose **Sync** to continue or **Cancel** to make no change. Automatic sync
+continues directly and never opens a preview.
+
+The synchronization policy can be **Pull only**, **Push only**, or **Two-way**.
+Preferences sets the global default; Properties overrides one repository.
+Pull only never pushes, Push only never merges incoming commits, and Two-way
+preserves guarded pull-then-push behavior.
 
 Optional sync windows limit only automatic synchronization. Select allowed
 weekdays plus start/end times in Preferences, or inherit, disable, or override
