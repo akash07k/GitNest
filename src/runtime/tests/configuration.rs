@@ -52,6 +52,7 @@ fn global_and_repository_schedules_manual_sync_and_non_destructive_removal() -> 
         automatic: false,
         interval_minutes: Some(1),
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -114,6 +115,7 @@ fn scheduling_uses_one_future_deadline_and_overrides() {
                 automatic: true,
                 interval_minutes: None,
                 push: true,
+                sync_mode: None,
                 branch: None,
                 group: None,
                 notification_policy: None,
@@ -127,6 +129,7 @@ fn scheduling_uses_one_future_deadline_and_overrides() {
                 automatic: true,
                 interval_minutes: Some(5),
                 push: true,
+                sync_mode: None,
                 branch: None,
                 group: None,
                 notification_policy: None,
@@ -140,6 +143,7 @@ fn scheduling_uses_one_future_deadline_and_overrides() {
                 automatic: false,
                 interval_minutes: None,
                 push: true,
+                sync_mode: None,
                 branch: None,
                 group: None,
                 notification_policy: None,
@@ -168,6 +172,7 @@ fn disabling_automatic_sync_withdraws_queued_progress() -> Result<()> {
         automatic: true,
         interval_minutes: None,
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -193,6 +198,46 @@ fn disabling_automatic_sync_withdraws_queued_progress() -> Result<()> {
 }
 
 #[test]
+fn preview_is_batch_only_and_does_not_enter_sync_history() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let mut config = Config::default();
+    config.repositories.push(Repository {
+        id: 1,
+        name: "Missing".into(),
+        path: root.path().join("missing"),
+        automatic: true,
+        interval_minutes: None,
+        push: true,
+        sync_mode: None,
+        branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
+    });
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    worker.handle_async(Command::Preview(vec![1]))?;
+    let emitted: Vec<_> = events.try_iter().collect();
+    assert!(
+        emitted
+            .iter()
+            .any(|event| matches!(event, Event::PreviewStarted { count: 1 }))
+    );
+    assert!(emitted.iter().any(|event| {
+        matches!(
+            event,
+            Event::PreviewReady(previews)
+                if previews.len() == 1
+                    && previews[0].id == 1
+                    && previews[0].preview.blocker.is_some()
+        )
+    }));
+    assert!(!worker.busy.load(Ordering::Acquire));
+    assert!(worker.queued.is_empty());
+    Ok(())
+}
+
+#[test]
 fn missed_deadlines_coalesce_and_every_automatic_failure_has_an_event() -> Result<()> {
     let root = tempfile::tempdir_in(std::env::current_dir()?)?;
     let mut config = Config::default();
@@ -203,6 +248,7 @@ fn missed_deadlines_coalesce_and_every_automatic_failure_has_an_event() -> Resul
         automatic: true,
         interval_minutes: Some(1),
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -267,6 +313,7 @@ fn busy_rejection_and_failed_removal_leave_registration_and_files_intact() -> Re
         automatic: true,
         interval_minutes: None,
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -326,6 +373,7 @@ fn coordinator_rechecks_removal_after_sync_was_queued() -> Result<()> {
         automatic: true,
         interval_minutes: None,
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -363,6 +411,7 @@ fn retry_and_group_actions_acknowledge_only_eligible_repositories() -> Result<()
             automatic: true,
             interval_minutes: None,
             push: true,
+            sync_mode: None,
             branch: None,
             group: group.map(str::to_owned),
             notification_policy: None,
@@ -424,6 +473,7 @@ fn automatic_job_outside_window_is_deferred_without_progress() -> Result<()> {
         automatic: true,
         interval_minutes: Some(1),
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -465,6 +515,7 @@ fn progress_and_schedule_events_are_repository_directed_and_change_driven() -> R
             automatic: true,
             interval_minutes: None,
             push: true,
+            sync_mode: None,
             branch: None,
             group: None,
             notification_policy: None,

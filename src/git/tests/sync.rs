@@ -15,6 +15,7 @@ fn two_way_pushes_committed_head_without_touching_dirty_files_or_tags() -> Resul
     let outcome = Git::local_fixture()?.synchronize_with(
         &work,
         &SyncPolicy {
+            pull: true,
             push: true,
             branch: None,
         },
@@ -69,6 +70,7 @@ fn dirty_worktree_pushes_to_distinct_remote_but_reports_blocked_incoming() -> Re
     let outcome = Git::local_fixture()?.synchronize_with(
         &work,
         &SyncPolicy {
+            pull: true,
             push: true,
             branch: Some("main".into()),
         },
@@ -100,6 +102,7 @@ fn two_way_skips_missing_destination_and_selected_branches() -> Result<()> {
     let selected = git.synchronize_with(
         &work,
         &SyncPolicy {
+            pull: true,
             push: true,
             branch: Some("feature".into()),
         },
@@ -115,6 +118,7 @@ fn two_way_skips_missing_destination_and_selected_branches() -> Result<()> {
     let missing = git.synchronize_with(
         &work,
         &SyncPolicy {
+            pull: true,
             push: true,
             branch: None,
         },
@@ -161,6 +165,7 @@ fn two_way_skips_diverged_upstream_and_push_destination() -> Result<()> {
     )?;
     let git = Git::local_fixture()?;
     let policy = SyncPolicy {
+        pull: true,
         push: true,
         branch: None,
     };
@@ -215,6 +220,7 @@ fn disabled_push_never_updates_push_destination() -> Result<()> {
     let outcome = Git::local_fixture()?.synchronize_with(
         &work,
         &SyncPolicy {
+            pull: true,
             push: false,
             branch: None,
         },
@@ -229,12 +235,107 @@ fn disabled_push_never_updates_push_destination() -> Result<()> {
 }
 
 #[test]
+fn preview_reports_the_exact_selective_policy_actions() -> Result<()> {
+    let (_root, _upstream, publish, work) = two_way_fixture()?;
+    std::fs::write(work.join("file"), "local")?;
+    command(&work, &["commit", "-am", "local"])?;
+    let original_remote = command(&publish, &["rev-parse", "refs/heads/main"])?;
+    let git = Git::local_fixture()?;
+
+    let pull = git.preview(
+        &work,
+        &SyncPolicy {
+            pull: true,
+            push: false,
+            branch: None,
+        },
+        &Cancellation::new(),
+    )?;
+    assert!(!pull.planned_pull);
+    assert!(!pull.planned_push);
+    assert_eq!(pull.outgoing_commits, 0);
+
+    let push = git.preview(
+        &work,
+        &SyncPolicy {
+            pull: false,
+            push: true,
+            branch: None,
+        },
+        &Cancellation::new(),
+    )?;
+    assert!(!push.planned_pull);
+    assert!(push.planned_push);
+    assert_eq!(push.outgoing_commits, 1);
+
+    let two_way = git.preview(
+        &work,
+        &SyncPolicy {
+            pull: true,
+            push: true,
+            branch: None,
+        },
+        &Cancellation::new(),
+    )?;
+    assert!(!two_way.planned_pull);
+    assert!(two_way.planned_push);
+    assert_eq!(two_way.outgoing_commits, 1);
+    assert_eq!(
+        command(&publish, &["rev-parse", "refs/heads/main"])?,
+        original_remote
+    );
+    Ok(())
+}
+
+#[test]
+fn push_only_never_fast_forwards_the_worktree() -> Result<()> {
+    let (root, upstream, publish, work) = two_way_fixture()?;
+    let initial = command(&upstream, &["rev-parse", "refs/heads/main"])?;
+    let other = root.path().join("other");
+    command(
+        root.path(),
+        &[
+            "clone",
+            upstream.to_str().context("remote path")?,
+            other.to_str().context("other path")?,
+        ],
+    )?;
+    command(&other, &["config", "user.name", "GitNest Test"])?;
+    command(&other, &["config", "user.email", "test@example.invalid"])?;
+    command(&other, &["config", "commit.gpgSign", "false"])?;
+    std::fs::write(other.join("file"), "incoming")?;
+    command(&other, &["commit", "-am", "incoming"])?;
+    command(&other, &["push"])?;
+    let incoming = command(&other, &["rev-parse", "HEAD"])?;
+
+    std::fs::write(work.join("file"), "local")?;
+    command(&work, &["commit", "-am", "local"])?;
+    let local = command(&work, &["rev-parse", "HEAD"])?;
+    let outcome = Git::local_fixture()?.synchronize_with(
+        &work,
+        &SyncPolicy {
+            pull: false,
+            push: true,
+            branch: None,
+        },
+        &Cancellation::new(),
+    );
+    assert_eq!(outcome.status, Status::Updated, "{}", outcome.message);
+    assert_eq!(command(&work, &["rev-parse", "HEAD"])?, local);
+    assert_eq!(command(&publish, &["rev-parse", "refs/heads/main"])?, local);
+    assert_eq!(command(&upstream, &["rev-parse", "refs/heads/main"])?, incoming);
+    assert_ne!(incoming, initial);
+    Ok(())
+}
+
+#[test]
 fn managed_sync_rechecks_push_policy_immediately_before_push() -> Result<()> {
     let (_root, _upstream, publish, work) = two_way_fixture()?;
     let original_remote = command(&publish, &["rev-parse", "refs/heads/main"])?;
     std::fs::write(work.join("file"), "local")?;
     command(&work, &["commit", "-am", "local"])?;
     let expected = SyncPolicy {
+        pull: true,
         push: true,
         branch: None,
     };
@@ -246,6 +347,7 @@ fn managed_sync_rechecks_push_policy_immediately_before_push() -> Result<()> {
         automatic: true,
         interval_minutes: None,
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -281,6 +383,7 @@ fn policy_save_waits_for_an_admitted_push() -> Result<()> {
         automatic: true,
         interval_minutes: None,
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -290,6 +393,7 @@ fn policy_save_waits_for_an_admitted_push() -> Result<()> {
     let policies = SyncPolicyGate::from_config(&config);
     let push_policies = policies.clone();
     let expected = SyncPolicy {
+        pull: true,
         push: true,
         branch: None,
     };

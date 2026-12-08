@@ -30,6 +30,7 @@ fn portable_roundtrip_and_failed_save_preserve_file() -> Result<()> {
         automatic: false,
         interval_minutes: Some(12),
         push: true,
+        sync_mode: None,
         branch: None,
         group: None,
         notification_policy: None,
@@ -83,6 +84,7 @@ fn two_way_and_parallel_defaults_are_configurable_and_bounded() -> Result<()> {
         automatic: false,
         interval_minutes: None,
         push: false,
+        sync_mode: None,
         branch: Some("feature/例".into()),
         group: None,
         notification_policy: None,
@@ -177,6 +179,7 @@ fn notification_policy_and_sync_window_overrides_are_explicit() {
         automatic: true,
         interval_minutes: None,
         push: true,
+        sync_mode: None,
         branch: None,
         group: Some("Work".into()),
         notification_policy: Some(NotificationPolicy::Off),
@@ -188,6 +191,38 @@ fn notification_policy_and_sync_window_overrides_are_explicit() {
         NotificationPolicy::Off
     );
     assert_eq!(config.effective_sync_window(&repository), Some(&window));
+}
+
+#[test]
+fn selective_sync_modes_migrate_and_override_legacy_push() {
+    let mut config = Config::default();
+    let mut repository = Repository {
+        id: 1,
+        name: "Repo".into(),
+        path: PathBuf::from("."),
+        automatic: true,
+        interval_minutes: None,
+        push: true,
+        sync_mode: None,
+        branch: None,
+        group: None,
+        notification_policy: None,
+        inherit_sync_window: true,
+        sync_window: None,
+    };
+    assert_eq!(
+        config.effective_sync_mode(&repository),
+        SyncMode::TwoWay,
+        "default 0.1/0.2 behavior is two-way"
+    );
+    repository.push = false;
+    config.settings.push = false;
+    assert_eq!(config.effective_sync_mode(&repository), SyncMode::PullOnly);
+
+    config.settings.sync_mode = Some(SyncMode::PushOnly);
+    assert_eq!(config.effective_sync_mode(&repository), SyncMode::PushOnly);
+    repository.sync_mode = Some(SyncMode::TwoWay);
+    assert_eq!(config.effective_sync_mode(&repository), SyncMode::TwoWay);
 }
 
 #[test]
@@ -226,6 +261,7 @@ fn malformed_config_is_not_replaced_and_paths_cannot_duplicate() -> Result<()> {
             automatic: true,
             interval_minutes: None,
             push: true,
+            sync_mode: None,
             branch: None,
             group: None,
             notification_policy: None,

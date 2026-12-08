@@ -166,11 +166,7 @@ impl Application {
                     status.map_or("Not checked", |value| value.branch.as_str()),
                     status.map_or("Not checked", |value| value.upstream.as_str()),
                     status.map_or("Not checked", |value| value.push_target.as_str()),
-                    if config.settings.push && repository.push {
-                        "Two-way"
-                    } else {
-                        "Pull-only"
-                    },
+                    config.effective_sync_mode(repository).label(),
                     status
                         .and_then(|value| value.last_attempt)
                         .map_or_else(|| "Not checked".into(), format_time),

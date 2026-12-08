@@ -1,10 +1,11 @@
 use std::{path::PathBuf, rc::Rc};
 
+use gitnest::config::SyncMode;
 use wxdragon::{
     event::{EventType, WxEvtHandler},
     prelude::{
-        BoxSizer, ButtonEvents, CheckBox, Dialog, ID_OK, Notebook, Orientation, Panel, Size,
-        SizerFlag, TextCtrl, TextCtrlStyle, WxWidget,
+        BoxSizer, ButtonEvents, Dialog, ID_OK, Notebook, Orientation, Panel, Size, SizerFlag,
+        TextCtrl, TextCtrlStyle, WxWidget,
     },
 };
 
@@ -309,11 +310,12 @@ impl Application {
                 app.load_branches(lookup.clone(), branch_source, BranchSource::Local);
             }
         });
-        let push = CheckBox::builder(&panel)
-            .with_label("Enable &two-way sync for this repository")
-            .build();
-        push.set_value(repository.push);
-        content.add(&push, 0, SizerFlag::All, 8);
+        let sync_mode = dialogs::sync_mode_choice(
+            &panel,
+            content,
+            dialogs::SyncModeScope::Repository,
+            repository.sync_mode,
+        );
         let notification = dialogs::notification_policy_choice(
             &panel,
             content,
@@ -393,7 +395,11 @@ impl Application {
                             );
                             entry.inherit_sync_window = inherit_sync_window;
                             entry.sync_window = window;
-                            entry.push = push.is_checked();
+                            entry.sync_mode = dialogs::selected_sync_mode(
+                                sync_mode,
+                                dialogs::SyncModeScope::Repository,
+                            );
+                            entry.push = entry.sync_mode.map_or(repository.push, SyncMode::pushes);
                             entry.branch = branch.selected();
                             if let Err(error) = app.save_config(config, SaveKind::Configuration) {
                                 app.report_error(&format!("{error:#}"));

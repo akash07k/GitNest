@@ -225,7 +225,7 @@ fn sanitize(record: &mut HistoryRecord) {
 }
 
 fn bounded(text: &str) -> String {
-    let text = logging::redact(text.trim());
+    let text = redact_private_locations(&logging::redact(text.trim()));
     if text.len() <= MAX_TEXT_BYTES {
         return text;
     }
@@ -234,6 +234,41 @@ fn bounded(text: &str) -> String {
         boundary -= 1;
     }
     format!("{}\n[detail truncated]", &text[..boundary])
+}
+
+fn redact_private_locations(text: &str) -> String {
+    let mut redacted = text.to_owned();
+    loop {
+        let start = redacted.as_bytes().windows(3).position(|window| {
+            window[0].is_ascii_alphabetic() && window[1] == b':' && window[2] == b'\\'
+        });
+        let Some(start) = start else {
+            break;
+        };
+        let end = redacted[start..]
+            .find(['\r', '\n'])
+            .map_or(redacted.len(), |offset| start + offset);
+        redacted.replace_range(start..end, "[local path]");
+    }
+    for prefix in ["\\\\?\\", "\\\\"] {
+        while let Some(start) = redacted.find(prefix) {
+            let end = redacted[start..]
+                .find(['\r', '\n'])
+                .map_or(redacted.len(), |offset| start + offset);
+            redacted.replace_range(start..end, "[local path]");
+        }
+    }
+    for prefix in ["/Users/", "/home/", "/tmp/"] {
+        while let Some(start) = redacted.find(prefix) {
+            let end = redacted[start..]
+                .find(|character: char| {
+                    character.is_whitespace() || matches!(character, '"' | '\'' | ';')
+                })
+                .map_or(redacted.len(), |offset| start + offset);
+            redacted.replace_range(start..end, "[local path]");
+        }
+    }
+    redacted
 }
 
 #[cfg(test)]
@@ -271,6 +306,14 @@ mod tests {
         let value = bounded("https://user:secret@github.com/owner/repo?token=hidden");
         assert!(!value.contains("secret"));
         assert!(!value.contains("hidden"));
+    }
+
+    #[test]
+    fn bounded_redacts_local_build_paths() {
+        let windows = bounded(r"repository folder is missing: Z:\fixtures\repo");
+        assert_eq!(windows, "repository folder is missing: [local path]");
+        let unix = bounded("repository folder is missing: /tmp/repo");
+        assert_eq!(unix, "repository folder is missing: [local path]");
     }
 
     #[test]
@@ -327,6 +370,7 @@ duration_ms = 1
             automatic: true,
             interval_minutes: None,
             push: true,
+            sync_mode: None,
             branch: None,
             group: None,
             notification_policy: None,

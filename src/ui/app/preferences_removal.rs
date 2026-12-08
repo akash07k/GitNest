@@ -20,6 +20,14 @@ fn app_config_policy(settings: &gitnest::config::Settings) -> gitnest::config::N
         })
 }
 
+fn app_config_sync_mode(settings: &gitnest::config::Settings) -> gitnest::config::SyncMode {
+    settings.sync_mode.unwrap_or(if settings.push {
+        gitnest::config::SyncMode::TwoWay
+    } else {
+        gitnest::config::SyncMode::PullOnly
+    })
+}
+
 impl Application {
     pub(super) fn preferences(self: &Rc<Self>) {
         let settings = self.config.borrow().settings.clone();
@@ -32,11 +40,12 @@ impl Application {
             .build();
         automatic.set_value(settings.automatic);
         sizer.add(&automatic, 0, SizerFlag::All, 8);
-        let push = CheckBox::builder(&dialog)
-            .with_label("Enable &two-way sync (may push existing commits automatically)")
-            .build();
-        push.set_value(settings.push);
-        sizer.add(&push, 0, SizerFlag::All, 8);
+        let sync_mode = dialogs::sync_mode_choice(
+            &dialog,
+            sizer,
+            dialogs::SyncModeScope::Global,
+            Some(app_config_sync_mode(&settings)),
+        );
         let minutes = dialogs::label_field(
             &dialog,
             sizer,
@@ -116,7 +125,11 @@ impl Application {
                     let previous_startup = config.settings.startup;
                     config.settings.interval_minutes = interval;
                     config.settings.automatic = automatic.is_checked();
-                    config.settings.push = push.is_checked();
+                    let sync_mode =
+                        dialogs::selected_sync_mode(sync_mode, dialogs::SyncModeScope::Global)
+                            .expect("global synchronization policy always has a selection");
+                    config.settings.sync_mode = Some(sync_mode);
+                    config.settings.push = sync_mode.pushes();
                     config.settings.max_parallel = max_parallel;
                     config.settings.hotkey = hotkey.get_value();
                     config.settings.startup = startup.is_checked();

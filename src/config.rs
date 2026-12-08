@@ -8,6 +8,10 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+mod types;
+
+pub use types::{NotificationPolicy, SyncMode, SyncWeekday, SyncWindow};
+
 /// Portable settings and registered repositories; runtime results are not persisted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -31,6 +35,8 @@ pub struct Settings {
     pub hotkey: String,
     pub startup: bool,
     pub push: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_mode: Option<SyncMode>,
     pub automatic_updates: bool,
     pub max_parallel: u8,
     #[serde(default, skip_serializing_if = "is_disabled")]
@@ -49,72 +55,13 @@ impl Default for Settings {
             hotkey: "Ctrl+Alt+G".into(),
             startup: false,
             push: true,
+            sync_mode: None,
             automatic_updates: true,
             max_parallel: 16,
             announce_automatic_success: false,
             notification_policy: None,
             sync_window: None,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NotificationPolicy {
-    All,
-    Attention,
-    Off,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SyncWeekday {
-    Monday,
-    Tuesday,
-    Wednesday,
-    Thursday,
-    Friday,
-    Saturday,
-    Sunday,
-}
-
-impl SyncWeekday {
-    pub const ALL: [Self; 7] = [
-        Self::Monday,
-        Self::Tuesday,
-        Self::Wednesday,
-        Self::Thursday,
-        Self::Friday,
-        Self::Saturday,
-        Self::Sunday,
-    ];
-
-    #[must_use]
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Monday => "Mon",
-            Self::Tuesday => "Tue",
-            Self::Wednesday => "Wed",
-            Self::Thursday => "Thu",
-            Self::Friday => "Fri",
-            Self::Saturday => "Sat",
-            Self::Sunday => "Sun",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncWindow {
-    pub days: Vec<SyncWeekday>,
-    pub start_minute: u16,
-    pub end_minute: u16,
-}
-
-impl SyncWindow {
-    /// # Errors
-    /// Rejects empty/duplicate weekdays, invalid clock values, and equal boundaries.
-    pub fn validate(&self) -> Result<()> {
-        validate_sync_window(Some(self))
     }
 }
 
@@ -131,6 +78,8 @@ pub struct Repository {
     pub interval_minutes: Option<u64>,
     #[serde(default = "enabled")]
     pub push: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_mode: Option<SyncMode>,
     #[serde(default)]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +228,14 @@ impl Config {
     ) -> Result<()> {
         let mut stored = self.clone();
         stored.normalize_repository_groups();
+        if let Some(mode) = stored.settings.sync_mode {
+            stored.settings.push = mode.pushes();
+        }
+        for repository in &mut stored.repositories {
+            if let Some(mode) = repository.sync_mode {
+                repository.push = mode.pushes();
+            }
+        }
         stored.last_repository_id = stored.last_repository_id.max(
             stored
                 .repositories
@@ -342,6 +299,28 @@ impl Config {
         } else {
             repository.sync_window.as_ref()
         }
+    }
+
+    #[must_use]
+    pub fn effective_sync_mode(&self, repository: &Repository) -> SyncMode {
+        repository.sync_mode.unwrap_or_else(|| {
+            self.settings
+                .sync_mode
+                .unwrap_or(if self.settings.push && repository.push {
+                    SyncMode::TwoWay
+                } else {
+                    SyncMode::PullOnly
+                })
+        })
+    }
+
+    #[must_use]
+    pub fn global_sync_mode(&self) -> SyncMode {
+        self.settings.sync_mode.unwrap_or(if self.settings.push {
+            SyncMode::TwoWay
+        } else {
+            SyncMode::PullOnly
+        })
     }
 
     #[must_use]

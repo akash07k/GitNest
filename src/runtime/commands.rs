@@ -57,8 +57,8 @@ impl Worker {
                     self.sync(id, Attempt::Manual);
                 }
             }
-            Command::Retry(_) | Command::SyncGroup(_) => {
-                bail!("retry and group synchronization must be queued asynchronously")
+            Command::Preview(_) | Command::Retry(_) | Command::SyncGroup(_) => {
+                bail!("preview, retry, and group synchronization must be queued asynchronously")
             }
             Command::AddExisting {
                 path,
@@ -344,6 +344,7 @@ impl Worker {
             automatic: attempt.is_automatic(),
             interval_minutes,
             push: true,
+            sync_mode: None,
             branch: None,
             group,
             notification_policy,
