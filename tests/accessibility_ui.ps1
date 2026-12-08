@@ -317,28 +317,37 @@ hotkey = "Ctrl+Alt+Shift+F24"
             $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'esc', '--via', 'send-input', '-a', "$($app.Id)")
         }
         if ($VerifyClipboard) { Restore-TestClipboard }
-        $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.sync'
-        $env:GITNEST_UIA_TEST_TEXT = 'Fixture: Missing folder.'
+        $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.preview'
+        $env:GITNEST_UIA_TEST_TEXT = 'Preparing synchronization preview.'
         $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' -PassThru `
             -NoNewWindow -RedirectStandardOutput $listenerOutput -RedirectStandardError $listenerError
         $wait.Restart()
         do {
-            if ($listenerProcess.HasExited) { throw 'The operation listener exited before subscribing.' }
+            if ($listenerProcess.HasExited) { throw 'The preview listener exited before subscribing.' }
             if ((Get-Content -LiteralPath $listenerOutput -Raw) -match 'GITNEST_UIA_READY') { break }
             Start-Sleep -Milliseconds 100
         } while ($wait.ElapsedMilliseconds -lt 10000)
-        if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The operation listener did not become ready.' }
+        if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The preview listener did not become ready.' }
         $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+r', '--via', 'send-input', '-a', "$($app.Id)")
         if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
-            throw "Manual sync notification was not delivered:`n$(Get-Content -LiteralPath $listenerOutput -Raw)`n$(Get-Content -LiteralPath $listenerError -Raw)"
+            throw "Preview announcement was not delivered:`n$(Get-Content -LiteralPath $listenerOutput -Raw)`n$(Get-Content -LiteralPath $listenerError -Raw)"
         }
-        $wait.Restart()
-        do {
-            $details = Invoke-Ui -Arguments @('ui', 'get-value', 'Repository details', '-a', "$($app.Id)")
-            if ($details.text -match 'Last attempt: \d{1,2}(st|nd|rd|th) [A-Z][a-z]+, \d{4}, (?:[1-9]|1[0-2]):\d{2}:\d{2} [AP]M') { break }
-            Start-Sleep -Milliseconds 100
-        } while ($wait.ElapsedMilliseconds -lt 5000)
-        if ($wait.ElapsedMilliseconds -ge 5000) { throw 'Last attempt did not use the requested human-readable format.' }
+        $previewReady = Invoke-Ui -Arguments @('ui', 'wait-for', 'Preview synchronization',
+            '-a', "$($app.Id)", '--timeout', '10000')
+        if (-not $previewReady.found) { throw 'Manual Sync did not open the preview dialog.' }
+        $previewDetails = Invoke-Ui -Arguments @('ui', 'get-value', 'Sync preview details',
+            '-a', "$($app.Id)")
+        if (-not $previewDetails.text.Contains('Missing')) {
+            throw 'The preview dialog did not show the missing-folder blocker.'
+        }
+        $previewWindows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($app.Id)")
+        $previewDialog = $previewWindows | Where-Object { $_.title -eq 'Preview synchronization' } |
+            Select-Object -First 1
+        if (-not $previewDialog) { throw 'The preview window was not discoverable.' }
+        $null = Invoke-Ui -Arguments @(
+            'ui', 'invoke', 'Cancel sync preview', '--type', 'Button',
+            '-w', "$($previewDialog.hwnd)"
+        )
     }
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+,', '--via', 'send-input', '-a', "$($app.Id)")
     $settings = Invoke-Ui -Arguments @('ui', 'wait-for', 'Enable automatic synchronization',
@@ -347,6 +356,15 @@ hotkey = "Ctrl+Alt+Shift+F24"
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+alt+x', '--via', 'send-input', '-a', "$($app.Id)")
     $stillOpen = Invoke-Ui -Arguments @('ui', 'search', 'Enable automatic synchronization', '-a', "$($app.Id)")
     if ($stillOpen.matchCount -ne 1 -or $app.HasExited) { throw 'Exit shortcut interrupted Preferences.' }
+    $null = Invoke-Ui -Arguments @('ui', 'focus', 'Synchronization policy',
+        '-a', "$($app.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'home down', '--via', 'send-input',
+        '-a', "$($app.Id)")
+    $syncMode = Invoke-Ui -Arguments @('ui', 'get-value',
+        'Synchronization policy', '-a', "$($app.Id)")
+    if ($syncMode.text -ne 'Push only') {
+        throw "The global synchronization policy did not select Push only: $($syncMode.text)"
+    }
     $null = Invoke-Ui -Arguments @('ui', 'focus', 'Automatic sync notifications',
         '-a', "$($app.Id)")
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'home down', '--via', 'send-input',
@@ -369,7 +387,8 @@ hotkey = "Ctrl+Alt+Shift+F24"
     $wait.Restart()
     do {
         $saved = Get-Content -LiteralPath (Join-Path $work 'config.toml') -Raw
-        if ($saved -match 'notification_policy = "all"' -and
+        if ($saved -match 'sync_mode = "push_only"' -and
+            $saved -match 'notification_policy = "all"' -and
             $saved -match 'start_minute = 540' -and
             $saved -match 'end_minute = 1020') { break }
         Start-Sleep -Milliseconds 100

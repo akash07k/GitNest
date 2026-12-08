@@ -97,6 +97,11 @@ try {
     if (@($tree.windows).Count -ne 1 -or $tree.windows[0].title -ne 'GitNest') {
         throw 'Cancel did not close the idle Add dialog.'
     }
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+,', '--via', 'send-input',
+        '-a', "$($process.Id)")
+    Assert-Element 'Synchronization policy' 'ComboBox'
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Cancel', '--type', 'Button',
+        '-a', "$($process.Id)")
     $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Help', '--type', 'MenuItem',
         '-a', "$($process.Id)")
     $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Synchronization History...',

@@ -169,33 +169,45 @@ duration_ms = 1
         'ui', 'click', 'repository', '--type', 'ListItem', '-a', "$($app.Id)"
     )
 
-    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.sync'
-    $env:GITNEST_UIA_TEST_TEXT = 'Queued repository for synchronization.'
-    $queueOutput = Join-Path $work 'queue-out.txt'
-    $queueError = Join-Path $work 'queue-err.txt'
+    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.preview'
+    $env:GITNEST_UIA_TEST_TEXT = 'Preparing synchronization preview.'
+    $previewOutput = Join-Path $work 'preview-out.txt'
+    $previewError = Join-Path $work 'preview-err.txt'
     $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
-        -PassThru -NoNewWindow -RedirectStandardOutput $queueOutput `
-        -RedirectStandardError $queueError
+        -PassThru -NoNewWindow -RedirectStandardOutput $previewOutput `
+        -RedirectStandardError $previewError
     $wait.Restart()
     do {
-        if ($listenerProcess.HasExited) { throw 'The queue listener exited before subscribing.' }
-        if ((Test-Path -LiteralPath $queueOutput) -and
-            ((Get-Content -LiteralPath $queueOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
+        if ($listenerProcess.HasExited) { throw 'The preview listener exited before subscribing.' }
+        if ((Test-Path -LiteralPath $previewOutput) -and
+            ((Get-Content -LiteralPath $previewOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
         Start-Sleep -Milliseconds 100
     } while ($wait.ElapsedMilliseconds -lt 10000)
-    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The queue listener did not become ready.' }
+    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The preview listener did not become ready.' }
     $null = Invoke-Ui -Arguments @(
         'ui', 'send-keys', 'ctrl+r', '--via', 'send-input', '-a', "$($app.Id)"
     )
     if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
-        throw "Queued sync UIA notification was not delivered:`n$(Get-Content -LiteralPath $queueOutput -Raw)`n$(Get-Content -LiteralPath $queueError -Raw)"
+        throw "Preview UIA notification was not delivered:`n$(Get-Content -LiteralPath $previewOutput -Raw)`n$(Get-Content -LiteralPath $previewError -Raw)"
     }
+    $previewReady = Invoke-Ui -Arguments @(
+        'ui', 'wait-for', 'Preview synchronization', '-a', "$($app.Id)", '--timeout', '10000'
+    )
+    if (-not $previewReady.found) { throw 'Manual Sync did not open the preview dialog.' }
+    $previewWindows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($app.Id)")
+    $previewDialog = $previewWindows | Where-Object { $_.title -eq 'Preview synchronization' } |
+        Select-Object -First 1
+    if (-not $previewDialog) { throw 'The Preview synchronization window was not discoverable.' }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Cancel sync preview', '--type', 'Button',
+        '-w', "$($previewDialog.hwnd)"
+    )
 
     $null = Invoke-Ui -Arguments @(
         'ui', 'click', 'Missing Fixture', '--type', 'ListItem', '-a', "$($app.Id)"
     )
-    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.sync'
-    $env:GITNEST_UIA_TEST_TEXT = 'Missing Fixture: Missing folder.'
+    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.preview'
+    $env:GITNEST_UIA_TEST_TEXT = 'Preparing synchronization preview.'
     $missingOutput = Join-Path $work 'missing-out.txt'
     $missingError = Join-Path $work 'missing-err.txt'
     $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
@@ -203,39 +215,36 @@ duration_ms = 1
         -RedirectStandardError $missingError
     $wait.Restart()
     do {
-        if ($listenerProcess.HasExited) { throw 'The missing-repository listener exited before subscribing.' }
+        if ($listenerProcess.HasExited) { throw 'The missing-repository preview listener exited before subscribing.' }
         if ((Test-Path -LiteralPath $missingOutput) -and
             ((Get-Content -LiteralPath $missingOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
         Start-Sleep -Milliseconds 100
     } while ($wait.ElapsedMilliseconds -lt 10000)
-    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The missing-repository listener did not become ready.' }
+    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The missing-repository preview listener did not become ready.' }
     $null = Invoke-Ui -Arguments @(
         'ui', 'send-keys', 'ctrl+r', '--via', 'send-input', '-a', "$($app.Id)"
     )
     if (-not $listenerProcess.WaitForExit(15000) -or $listenerProcess.ExitCode -ne 0) {
-        throw "Missing-repository completion UIA notification was not delivered:`n$(Get-Content -LiteralPath $missingOutput -Raw)`n$(Get-Content -LiteralPath $missingError -Raw)"
+        throw "Missing-repository preview UIA notification was not delivered:`n$(Get-Content -LiteralPath $missingOutput -Raw)`n$(Get-Content -LiteralPath $missingError -Raw)"
     }
-
-    $env:GITNEST_UIA_TEST_TEXT = 'Retry:'
-    $retryOutput = Join-Path $work 'retry-out.txt'
-    $retryError = Join-Path $work 'retry-err.txt'
-    $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
-        -PassThru -NoNewWindow -RedirectStandardOutput $retryOutput `
-        -RedirectStandardError $retryError
-    $wait.Restart()
-    do {
-        if ($listenerProcess.HasExited) { throw 'The retry listener exited before subscribing.' }
-        if ((Test-Path -LiteralPath $retryOutput) -and
-            ((Get-Content -LiteralPath $retryOutput -Raw) -match 'GITNEST_UIA_READY')) { break }
-        Start-Sleep -Milliseconds 100
-    } while ($wait.ElapsedMilliseconds -lt 10000)
-    if ($wait.ElapsedMilliseconds -ge 10000) { throw 'The retry listener did not become ready.' }
-    $null = Invoke-Ui -Arguments @(
-        'ui', 'invoke', 'Retry Needs Attention', '--type', 'Button', '-a', "$($app.Id)"
+    $previewReady = Invoke-Ui -Arguments @(
+        'ui', 'wait-for', 'Preview synchronization', '-a', "$($app.Id)", '--timeout', '10000'
     )
-    if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
-        throw "Retry UIA acknowledgement was not delivered:`n$(Get-Content -LiteralPath $retryOutput -Raw)`n$(Get-Content -LiteralPath $retryError -Raw)"
+    if (-not $previewReady.found) { throw 'Missing-repository Sync did not open the preview dialog.' }
+    $previewWindows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($app.Id)")
+    $previewDialog = $previewWindows | Where-Object { $_.title -eq 'Preview synchronization' } |
+        Select-Object -First 1
+    if (-not $previewDialog) { throw 'The missing-repository Preview window was not discoverable.' }
+    $previewDetails = Invoke-Ui -Arguments @(
+        'ui', 'get-value', 'Sync preview details', '-a', "$($app.Id)"
+    )
+    if (-not $previewDetails.text.Contains('Missing')) {
+        throw 'The missing-repository preview did not show the blocker.'
     }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Cancel sync preview', '--type', 'Button',
+        '-w', "$($previewDialog.hwnd)"
+    )
 
     $null = Invoke-Ui -Arguments @(
         'ui', 'focus', 'Repository group filter', '-a', "$($app.Id)"
@@ -249,7 +258,8 @@ duration_ms = 1
     if ($selectedGroup.text -ne 'Work') {
         throw "The repository group filter did not select Work: $($selectedGroup.text)"
     }
-    $env:GITNEST_UIA_TEST_TEXT = 'Group Work synchronization:'
+    $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.preview'
+    $env:GITNEST_UIA_TEST_TEXT = 'Preparing synchronization preview.'
     $groupOutput = Join-Path $work 'group-out.txt'
     $groupError = Join-Path $work 'group-err.txt'
     $listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
@@ -269,6 +279,18 @@ duration_ms = 1
     if (-not $listenerProcess.WaitForExit(12000) -or $listenerProcess.ExitCode -ne 0) {
         throw "Group sync UIA acknowledgement was not delivered:`n$(Get-Content -LiteralPath $groupOutput -Raw)`n$(Get-Content -LiteralPath $groupError -Raw)"
     }
+    $previewReady = Invoke-Ui -Arguments @(
+        'ui', 'wait-for', 'Preview synchronization', '-a', "$($app.Id)", '--timeout', '10000'
+    )
+    if (-not $previewReady.found) { throw 'Group Sync did not open the preview dialog.' }
+    $previewWindows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($app.Id)")
+    $previewDialog = $previewWindows | Where-Object { $_.title -eq 'Preview synchronization' } |
+        Select-Object -First 1
+    if (-not $previewDialog) { throw 'The group Preview window was not discoverable.' }
+    $null = Invoke-Ui -Arguments @(
+        'ui', 'invoke', 'Cancel sync preview', '--type', 'Button',
+        '-w', "$($previewDialog.hwnd)"
+    )
 
     $env:GITNEST_UIA_TEST_ACTIVITY = 'gitnest.update'
     $env:GITNEST_UIA_TEST_TEXT = 'This build cannot self-update.'
@@ -298,7 +320,7 @@ duration_ms = 1
         'ui', 'invoke', 'OK', '--type', 'Button', '-a', "$($app.Id)"
     )
     $failed = $false
-    Write-Output 'History, groups, retry, branch load, queued sync, and manual update raised UIA notifications.'
+    Write-Output 'History, groups, preview blockers, branch load, and manual update raised UIA notifications.'
 }
 finally {
     & winapp ui yield | Out-Null
