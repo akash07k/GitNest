@@ -83,7 +83,7 @@ Download either release asset from
 - **`GitNest-stable-Portable.zip`** runs without installation from a writable
   folder.
 
-GitNest 0.2.0 targets Windows 11 x64.
+GitNest 0.3.0 targets Windows 11 x64.
 [Git for Windows](https://gitforwindows.org/) must be installed and available on
 `PATH`. Release builds are currently unsigned, so Windows SmartScreen may show a
 warning on first use.
@@ -213,7 +213,7 @@ sync outcomes, history, groups, retry, deferral, and update results.
 
 ## Supported repositories
 
-GitNest 0.2.0 supports GitHub.com repositories accessed through:
+GitNest 0.3.0 supports GitHub.com repositories accessed through:
 
 - credential-free `https://github.com/OWNER/REPOSITORY` URLs
 - `git@github.com:OWNER/REPOSITORY` SSH URLs

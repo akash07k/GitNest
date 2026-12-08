@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Added Pull only, Push only, and Two-way synchronization policies.
+- Added global synchronization policies and per-repository overrides.
+- Added a read-only sync preview before manual Sync, Retry, Sync All, and
+  group synchronization.
+- Added preview counts, branch/upstream details, push targets, dirty-worktree
+  state, blockers, and keyboard/UI Automation support.
+- Preserved legacy `push` configuration behavior for existing installations.
+- Expanded privacy redaction for local build paths in synchronization history.
+
 ## 0.2.0
 
 - Added persistent, bounded, redacted synchronization history with filters and
