@@ -3,7 +3,7 @@ name = "gitnest"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
-license = "AGPL-3.0-only"
+license = "AGPL-3.0-or-later"
 description = "An accessible, portable GitHub repository synchronizer for Windows"
 readme = "README.md"
 repository = "https://github.com/akash07k/GitNest"
@@ -51,47 +51,143 @@ velopack = "1.3.39-g8d2844f"
 embed-manifest = "1.4"
 winres = "0.1"
 
-[lints.rust]
+# =============================================================================
+# Rust and Clippy Lints
+# =============================================================================
+#
+# All lints are warnings by default.
+#
+# Make CI strict with:
+# cargo clippy --workspace --all-targets --all-features -- -D warnings
+#
+# Prefer #[expect(..., reason = "...")] over #[allow(...)].
+# This requires Rust 1.81 or newer for allow_attributes-related lints.
+#
+# Workspace members can inherit these settings using:
+# [lints]
+# workspace = true
+#
+# =============================================================================
+
+[workspace.lints.rust]
+
+# Safety and correctness
 unsafe_op_in_unsafe_fn = "warn"
 missing_debug_implementations = "warn"
+
+# Public API documentation and visibility
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+# Rust edition idioms
 rust_2018_idioms = { level = "warn", priority = -1 }
 
-[lints.clippy]
+
+[workspace.lints.clippy]
+
+# ---------------------------------------------------------------------------
+# Lint Groups
+# ---------------------------------------------------------------------------
+# Groups have lower priority so individual lint settings take precedence.
+
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+
+
+# ---------------------------------------------------------------------------
+# Panics, Errors, and Assertions
+# ---------------------------------------------------------------------------
+
 unwrap_used = "warn"
-expect_used = "allow"
+expect_used = "allow"                    # expect with a reason is permitted
+panic_in_result_fn = "warn"
 missing_errors_doc = "allow"             # internal application crate
 missing_panics_doc = "allow"             # internal application crate
-panic_in_result_fn = "warn"
 missing_assert_message = "warn"
+
+
+# ---------------------------------------------------------------------------
+# Lint Suppressions
+# ---------------------------------------------------------------------------
+
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+
+
+# ---------------------------------------------------------------------------
+# Unsafe Code
+# ---------------------------------------------------------------------------
+
 undocumented_unsafe_blocks = "warn"
 multiple_unsafe_ops_per_block = "warn"
+
+
+# ---------------------------------------------------------------------------
+# API Design and Data Structures
+# ---------------------------------------------------------------------------
+
 fn_params_excessive_bools = "warn"
 struct_excessive_bools = "warn"
 clone_on_ref_ptr = "warn"
 redundant_clone = "warn"
 rc_buffer = "warn"
+
+
+# ---------------------------------------------------------------------------
+# Enum and API Evolution
+# ---------------------------------------------------------------------------
+
+exhaustive_enums = "warn"
+
+
+# ---------------------------------------------------------------------------
+# Rust Idioms and Naming
+# ---------------------------------------------------------------------------
+
 string_add = "warn"
 wildcard_imports = "warn"
+
+module_name_repetitions = "allow"
+module_inception = "allow"
+enum_glob_use = "allow"
+similar_names = "allow"                  # test fixtures and Win32 bindings intentionally mirror terms
+
+
+# ---------------------------------------------------------------------------
+# Debugging and Development Leftovers
+# ---------------------------------------------------------------------------
+
 dbg_macro = "warn"
 todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+
+# ---------------------------------------------------------------------------
+# Numeric Conversions and Casts
+# ---------------------------------------------------------------------------
+
 as_conversions = "warn"
 cast_possible_truncation = "warn"
 cast_sign_loss = "warn"
-module_name_repetitions = "allow"
+
+
+# ---------------------------------------------------------------------------
+# Project-Specific Exceptions
+# ---------------------------------------------------------------------------
+
 must_use_candidate = "allow"
-module_inception = "allow"
-enum_glob_use = "allow"
 too_many_lines = "allow"                 # repository policy is 600 nonblank lines
-similar_names = "allow"                  # test fixtures and Win32 bindings intentionally mirror terms
 items_after_statements = "allow"         # local constants keep phase parsers next to their use
 
+
+# =============================================================================
+# Release Profile
+# =============================================================================
+
 [profile.release]
+
 strip = true
 opt-level = "s"
 lto = true
 codegen-units = 1
-
