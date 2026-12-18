@@ -411,9 +411,11 @@ impl Application {
                 }
             }
             ABOUT => {
+                self.native_modal.set(true);
                 MessageDialog::builder(&self.frame,
                     &format!("GitNest {}\r\nAccessible GitHub synchronization for Windows 11.\r\nFast-forward pulls and guarded pushes of existing commits.\r\nAGPL-3.0-only. Uses wxDragon, wxWidgets, and Velopack.", env!("CARGO_PKG_VERSION")),
                     "About GitNest").with_style(MessageDialogStyle::OK | MessageDialogStyle::IconInformation).build().show_modal();
+                self.native_modal.set(false);
             }
             EXIT => {
                 if self.modal.get().is_some() || self.dispatching_dialog.get() {
@@ -435,11 +437,21 @@ impl Application {
             );
             return;
         }
+        if self.pending_preview.borrow().is_some() {
+            self.announce(
+                "Wait for the current synchronization preview to finish.",
+                "gitnest.preview",
+                Priority::Ordered,
+            );
+            return;
+        }
+        let operation = Cancellation::new();
         self.pending_preview.replace(Some(PendingPreview {
+            operation: operation.clone(),
             ids: ids.clone(),
             action,
         }));
-        if let Err(error) = self.send_result(Command::Preview(ids)) {
+        if let Err(error) = self.send_result(Command::Preview { operation, ids }) {
             self.pending_preview.take();
             self.report_error(&format!("{error:#}"));
         } else {

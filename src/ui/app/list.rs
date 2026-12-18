@@ -227,28 +227,29 @@ impl Application {
             self.selected_group() != GroupFilter::All && !self.group_repository_ids().is_empty();
         self.sync_group.enable(group_available);
         self.menu.enable_item(SYNC_GROUP, group_available);
-        self.frame.set_status_text(
-            &format!(
-                "{} repositories; {} shown; {} selected | Automatic sync {} | Startup configured {} | {}",
-                config.repositories.len(),
-                self.rows.borrow().len(),
-                selected.len(),
-                if config.settings.automatic {
-                    "enabled"
-                } else {
-                    "paused"
-                },
-                if config.settings.startup { "on" } else { "off" },
-                if self.pending_save.borrow().is_some() {
-                    "Saving configuration"
-                } else if self.busy.get() {
-                    "Working"
-                } else {
-                    "Idle"
-                }
-            ),
-            0,
+        let mut summary = format!(
+            "{} repositories; {} shown; {} selected | Automatic sync {} | Startup configured {} | {}",
+            config.repositories.len(),
+            self.rows.borrow().len(),
+            selected.len(),
+            if config.settings.automatic {
+                "enabled"
+            } else {
+                "paused"
+            },
+            if config.settings.startup { "on" } else { "off" },
+            if self.pending_save.borrow().is_some() {
+                "Saving configuration"
+            } else if self.busy.get() {
+                "Working"
+            } else {
+                "Idle"
+            }
         );
+        if self.announcer.is_none() {
+            summary.push_str(" | UIA notifications unavailable");
+        }
+        self.frame.set_status_text(&summary, 0);
         self.update_tray_summary();
     }
 

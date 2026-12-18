@@ -28,6 +28,11 @@ impl InstanceScope {
         Self(workflow.unwrap_or_default())
     }
 
+    #[cfg(test)]
+    pub(crate) fn isolated_test() -> Self {
+        Self(format!("gitnest-unit-test-{}", std::process::id()))
+    }
+
     fn suffix(&self) -> String {
         if self.0.is_empty() {
             String::new()

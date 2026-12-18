@@ -2,11 +2,12 @@ use super::{
     Arc, AtomicBool, AtomicUsize, Attempt, Cancellation, Command, Config, ErrorSource, Event, Git,
     HashMap, HashSet, HistoryOrigin, HistoryRecord, HistoryStore, Instant, JoinHandle, Mutex,
     Ordering, Outcome, PROGRESS_QUEUE_CAPACITY, PathBuf, Phase, PreviewItem, QueueResult, Receiver,
-    RecvTimeoutError, RegistrationResult, Result, Status, SyncPolicy, SyncPolicyGate, SystemTime,
-    VecDeque, canonical_key, deferred_deadline, ensure, logging, mpsc, thread,
+    RecvTimeoutError, Result, Status, SyncPolicy, SyncPolicyGate, SystemTime, VecDeque,
+    canonical_key, deferred_deadline, ensure, logging, mpsc, next_automatic_deadline, thread,
 };
 
 mod completions;
+mod jobs;
 mod preview;
 
 #[derive(Debug)]
@@ -16,7 +17,7 @@ pub(super) enum Request {
 }
 
 #[derive(Clone, Copy)]
-enum DiscoveryReap {
+enum JobReap {
     Finished,
     All,
 }
@@ -43,6 +44,9 @@ pub(super) struct Worker {
     pub(super) active: HashMap<u64, ActiveSync>,
     pub(super) jobs: HashMap<u64, JoinHandle<()>>,
     pub(super) discovery_jobs: Vec<JoinHandle<()>>,
+    pub(super) preview_jobs: Vec<JoinHandle<()>>,
+    pub(super) previewing: HashSet<u64>,
+    pub(super) preview_directories: HashSet<PathBuf>,
     pub(super) deadlines: HashMap<u64, Instant>,
     pub(super) clock_instant: Instant,
     pub(super) clock_system: i64,
@@ -73,6 +77,14 @@ pub(super) enum SyncUpdate {
         automatic: bool,
     },
     Complete(SyncComplete),
+    PreviewComplete {
+        operation: Cancellation,
+        order: Vec<u64>,
+        reserved: Vec<u64>,
+        directories: Vec<PathBuf>,
+        previews: Vec<PreviewItem>,
+        failures: Vec<(u64, String, String)>,
+    },
 }
 
 #[cfg(test)]
@@ -94,7 +106,8 @@ impl Worker {
         }
         self.reschedule();
         while !self.stopping.load(Ordering::Acquire) {
-            self.reap_discovery(DiscoveryReap::Finished);
+            self.reap_discovery(JobReap::Finished);
+            self.reap_previews(JobReap::Finished);
             self.recheck_clock();
             self.queue_due();
             self.dispatch(&completed_sender);
@@ -106,11 +119,13 @@ impl Worker {
                 .map_or(std::time::Duration::from_secs(60), |deadline| {
                     deadline.saturating_duration_since(Instant::now())
                 });
-            let timeout = if self.active.is_empty() && self.queued.is_empty() {
-                next_deadline
-            } else {
-                next_deadline.min(std::time::Duration::from_millis(25))
-            };
+            let timeout =
+                if self.active.is_empty() && self.queued.is_empty() && self.preview_jobs.is_empty()
+                {
+                    next_deadline
+                } else {
+                    next_deadline.min(std::time::Duration::from_millis(25))
+                };
             let request = match self.requests.recv_timeout(timeout) {
                 Ok(request) => Some(request),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -129,11 +144,11 @@ impl Worker {
                     if matches!(
                         command,
                         Command::Sync(_)
-                            | Command::Preview(_)
+                            | Command::Preview { .. }
                             | Command::Retry(_)
                             | Command::SyncGroup(_)
                     ) {
-                        if let Err(error) = self.handle_async(command) {
+                        if let Err(error) = self.handle_async(command, &completed_sender) {
                             self.error(ErrorSource::Operation, &error);
                         }
                         continue;
@@ -170,7 +185,13 @@ impl Worker {
             }
         }
         let _ = self.shutdown.cancel();
-        self.reap_discovery(DiscoveryReap::All);
+        self.reap_discovery(JobReap::All);
+        while self.preview_jobs.iter().any(|job| !job.is_finished()) {
+            self.drain_completions(&completed);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.drain_completions(&completed);
+        self.reap_previews(JobReap::All);
         for (_, cancellation) in self
             .active_cancellations
             .lock()
@@ -188,58 +209,18 @@ impl Worker {
         self.drain_completions(&completed);
     }
 
-    fn reap_discovery(&mut self, mode: DiscoveryReap) {
-        let mut pending = Vec::new();
-        for job in self.discovery_jobs.drain(..) {
-            if matches!(mode, DiscoveryReap::All) || job.is_finished() {
-                if job.join().is_err() {
-                    log::error!("repository discovery worker panicked");
-                }
-            } else {
-                pending.push(job);
+    pub(super) fn handle_async(
+        &mut self,
+        command: Command,
+        completed: &mpsc::SyncSender<SyncUpdate>,
+    ) -> Result<()> {
+        if let Command::Preview { operation, ids } = command {
+            if let Err(error) = self.handle_preview(operation.clone(), ids, completed) {
+                let message = logging::redact(&format!("{error:#}"));
+                log::error!("{message}");
+                self.emit(Event::PreviewRejected { operation, message });
             }
-        }
-        self.discovery_jobs = pending;
-    }
-
-    pub(super) fn cancel_queued_registration(&self, command: &Command) {
-        if let Command::AddExisting { cancellation, .. } | Command::Clone { cancellation, .. } =
-            command
-        {
-            let _ = cancellation.cancel();
-            self.emit(Event::RegistrationFinished {
-                operation: cancellation.clone(),
-                result: RegistrationResult::Cancelled,
-            });
-        } else if let Command::Discover { cancellation, .. } = command {
-            let _ = cancellation.cancel();
-            self.emit(Event::DiscoveryFinished {
-                operation: cancellation.clone(),
-                result: Err("Repository discovery cancelled.".into()),
-            });
-        } else if let Command::AddRepositories { cancellation, .. } = command {
-            let _ = cancellation.cancel();
-            self.emit(Event::BulkRegistrationFinished {
-                operation: cancellation.clone(),
-                result: Ok(super::BulkReport {
-                    cancelled: true,
-                    ..super::BulkReport::default()
-                }),
-            });
-        } else if let Command::ListLocalBranches { cancellation, .. }
-        | Command::ListRemoteBranches { cancellation, .. } = command
-        {
-            let _ = cancellation.cancel();
-            self.emit(Event::Branches {
-                operation: cancellation.clone(),
-                result: Err("Branch lookup cancelled.".into()),
-            });
-        }
-    }
-
-    pub(super) fn handle_async(&mut self, command: Command) -> Result<()> {
-        if let Command::Preview(ids) = command {
-            return self.handle_preview(ids);
+            return Ok(());
         }
         let (ids, label) = match command {
             Command::Sync(ids) => (ids, "Synchronization".to_owned()),
@@ -413,7 +394,7 @@ impl Worker {
                     .git
                     .common_directory(&repository.path, &self.shutdown)
                     .unwrap_or_else(|_| canonical_key(&repository.path));
-                !active_directories.contains(&key)
+                !active_directories.contains(&key) && !self.preview_directories.contains(&key)
             }) else {
                 break;
             };

@@ -201,7 +201,7 @@ impl Application {
         dialog_timer.on_tick(move |_| {
             if let Some(app) = weak.upgrade()
                 && !app.closing.get()
-                && app.modal.get().is_none()
+                && !app.has_open_dialog()
                 && !app.dispatching_dialog.replace(true)
             {
                 let event = app.deferred_dialogs.borrow_mut().pop_front();

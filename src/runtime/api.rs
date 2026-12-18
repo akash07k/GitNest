@@ -9,7 +9,10 @@ use super::{
 #[derive(Clone, Debug)]
 pub enum Command {
     Sync(Vec<u64>),
-    Preview(Vec<u64>),
+    Preview {
+        operation: Cancellation,
+        ids: Vec<u64>,
+    },
     Retry(Vec<u64>),
     SyncGroup(Option<String>),
     AddExisting {
@@ -84,12 +87,21 @@ pub enum Event {
     HistoryAdded(HistoryRecord),
     ActionAcknowledged(String),
     PreviewStarted {
+        operation: Cancellation,
         count: usize,
     },
-    PreviewReady(Vec<PreviewItem>),
+    PreviewReady {
+        operation: Cancellation,
+        previews: Vec<PreviewItem>,
+    },
     PreviewFailed {
+        operation: Cancellation,
         id: u64,
         name: String,
+        message: String,
+    },
+    PreviewRejected {
+        operation: Cancellation,
         message: String,
     },
     Status {
@@ -271,6 +283,9 @@ impl Runtime {
             active: HashMap::new(),
             jobs: HashMap::new(),
             discovery_jobs: Vec::new(),
+            preview_jobs: Vec::new(),
+            previewing: HashSet::new(),
+            preview_directories: HashSet::new(),
             deadlines: HashMap::new(),
             clock_instant: std::time::Instant::now(),
             clock_system: chrono::Local::now().timestamp(),
@@ -317,6 +332,7 @@ impl Runtime {
             | Command::AddRepositories { cancellation, .. }
             | Command::ListLocalBranches { cancellation, .. }
             | Command::ListRemoteBranches { cancellation, .. } => Some(cancellation.clone()),
+            Command::Preview { operation, .. } => Some(operation.clone()),
             _ => None,
         };
         let cancellation = registration.unwrap_or_default();

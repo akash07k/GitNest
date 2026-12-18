@@ -3,6 +3,7 @@ use std::time::Duration;
 
 mod configuration;
 mod pool;
+mod preview;
 mod registration;
 
 fn worker(root: PathBuf, mut config: Config) -> Result<(Worker, Receiver<Event>)> {
@@ -44,6 +45,9 @@ fn worker(root: PathBuf, mut config: Config) -> Result<(Worker, Receiver<Event>)
             active: HashMap::new(),
             jobs: HashMap::new(),
             discovery_jobs: Vec::new(),
+            preview_jobs: Vec::new(),
+            previewing: HashSet::new(),
+            preview_directories: HashSet::new(),
             deadlines: HashMap::new(),
             clock_instant: Instant::now(),
             clock_system: chrono::Local::now().timestamp(),

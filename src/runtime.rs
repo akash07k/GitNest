@@ -29,6 +29,7 @@ use commands::NewRepository;
 #[cfg(test)]
 use coordinator::SyncGate;
 use coordinator::{Request, Worker};
+use scheduling::next_automatic_deadline;
 use scheduling::{Attempt, QueueResult, canonical_key, changed_deadlines, deferred_deadline};
 #[cfg(test)]
 use scheduling::{deadlines, due_repository};

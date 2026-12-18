@@ -1,11 +1,19 @@
 use super::{Application, Command, PreviewAction, Priority, RuntimeEvent, dialogs};
 use crate::runtime::PreviewItem;
-use crate::ui::app::Modal;
+use crate::ui::app::{Modal, model::PendingPreview};
+use gitnest::git::Cancellation;
+
+fn current_preview(pending: Option<&PendingPreview>, operation: &Cancellation) -> bool {
+    pending.is_some_and(|pending| &pending.operation == operation)
+}
 
 impl Application {
     pub(super) fn handle_preview_event(&self, event: RuntimeEvent) {
         match event {
-            RuntimeEvent::PreviewStarted { count } => {
+            RuntimeEvent::PreviewStarted { operation, count } => {
+                if !current_preview(self.pending_preview.borrow().as_ref(), &operation) {
+                    return;
+                }
                 self.announce(
                     &format!("Preparing synchronization preview for {count} repositories."),
                     "gitnest.preview",
@@ -13,11 +21,12 @@ impl Application {
                 );
             }
             RuntimeEvent::PreviewFailed {
+                operation,
                 id: _,
                 name,
                 message,
             } => {
-                if self.pending_preview.borrow().is_none() {
+                if !current_preview(self.pending_preview.borrow().as_ref(), &operation) {
                     return;
                 }
                 self.frame
@@ -28,7 +37,13 @@ impl Application {
                     Priority::Important,
                 );
             }
-            RuntimeEvent::PreviewReady(previews) => {
+            RuntimeEvent::PreviewReady {
+                operation,
+                previews,
+            } => {
+                if !current_preview(self.pending_preview.borrow().as_ref(), &operation) {
+                    return;
+                }
                 let Some(pending) = self.pending_preview.borrow_mut().take() else {
                     return;
                 };
@@ -65,6 +80,15 @@ impl Application {
                         Priority::Ordered,
                     );
                 }
+            }
+            RuntimeEvent::PreviewRejected { operation, message } => {
+                if !current_preview(self.pending_preview.borrow().as_ref(), &operation) {
+                    return;
+                }
+                self.pending_preview.take();
+                self.frame
+                    .set_status_text(&format!("Preview failed: {message}"), 0);
+                self.report_error(&format!("Synchronization preview failed: {message}"));
             }
             _ => {}
         }
@@ -123,5 +147,17 @@ mod tests {
             preview_ready_message(&previews),
             "Synchronization preview ready for 1 repository. 1 blocked."
         );
+    }
+
+    #[test]
+    fn stale_preview_results_do_not_match_newer_pending_requests() {
+        let first = Cancellation::new();
+        let pending = PendingPreview {
+            operation: Cancellation::new(),
+            ids: vec![2],
+            action: PreviewAction::Sync,
+        };
+        assert!(!current_preview(Some(&pending), &first));
+        assert!(current_preview(Some(&pending), &pending.operation));
     }
 }

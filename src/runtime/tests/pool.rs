@@ -226,6 +226,30 @@ fn linked_worktrees_share_one_sync_slot() -> Result<()> {
         started.recv_timeout(Duration::from_millis(150)).is_err(),
         "linked worktrees ran concurrently against one common directory"
     );
+    let preview_operation = Cancellation::new();
+    runtime.send(Command::Preview {
+        operation: preview_operation.clone(),
+        ids: vec![2],
+    })?;
+    loop {
+        match runtime.events.recv_timeout(Duration::from_secs(10))? {
+            Event::PreviewReady {
+                operation,
+                previews,
+            } if operation == preview_operation => {
+                assert!(
+                    previews[0]
+                        .preview
+                        .blocker
+                        .as_deref()
+                        .is_some_and(|message| message.contains("already active or queued")),
+                    "a linked-worktree preview overlapped active synchronization"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
     release.send(())?;
     started.recv_timeout(Duration::from_secs(10))?;
     release.send(())?;
@@ -237,6 +261,30 @@ fn linked_worktrees_share_one_sync_slot() -> Result<()> {
             ) {
                 break;
             }
+        }
+    }
+    let batch_operation = Cancellation::new();
+    runtime.send(Command::Preview {
+        operation: batch_operation.clone(),
+        ids: vec![1, 2],
+    })?;
+    loop {
+        match runtime.events.recv_timeout(Duration::from_secs(10))? {
+            Event::PreviewReady {
+                operation,
+                previews,
+            } if operation == batch_operation => {
+                assert_eq!(previews.len(), 2);
+                assert!(previews.iter().all(|preview| {
+                    preview
+                        .preview
+                        .blocker
+                        .as_deref()
+                        .is_none_or(|message| !message.contains("already active or queued"))
+                }));
+                break;
+            }
+            _ => {}
         }
     }
     runtime.shutdown()?;

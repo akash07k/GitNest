@@ -167,6 +167,7 @@ pub(super) enum PreviewAction {
 
 #[derive(Clone)]
 pub(super) struct PendingPreview {
+    pub(super) operation: Cancellation,
     pub(super) ids: Vec<u64>,
     pub(super) action: PreviewAction,
 }
@@ -352,6 +353,7 @@ pub(crate) struct Application {
     pub(super) pending_preview: RefCell<Option<PendingPreview>>,
     pub(super) deferred_dialogs: RefCell<VecDeque<RuntimeEvent>>,
     pub(super) dispatching_dialog: Cell<bool>,
+    pub(super) native_modal: Cell<bool>,
     pub(super) dialog_timer_failed: Cell<bool>,
     pub(super) exit_after_dialog: Cell<bool>,
     pub(super) last_focus: Cell<Option<HWND>>,
@@ -364,7 +366,7 @@ pub(crate) struct Application {
     pub(super) restore_signal: windows::RestoreSignal,
     pub(super) exit_signal: windows::ExitSignal,
     pub(super) announcer: Option<Announcer>,
-    pub(super) announcer_failed: Cell<bool>,
+    pub(super) announcer_failure_reported: Cell<bool>,
     pub(super) search_due: RefCell<PendingSearch>,
 }
 

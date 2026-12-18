@@ -72,7 +72,7 @@ impl Worker {
                     self.sync(id, Attempt::Manual);
                 }
             }
-            Command::Preview(_) | Command::Retry(_) | Command::SyncGroup(_) => {
+            Command::Preview { .. } | Command::Retry(_) | Command::SyncGroup(_) => {
                 bail!("preview, retry, and group synchronization must be queued asynchronously")
             }
             Command::Discover { root, cancellation } => {

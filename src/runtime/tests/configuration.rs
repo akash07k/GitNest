@@ -198,46 +198,6 @@ fn disabling_automatic_sync_withdraws_queued_progress() -> Result<()> {
 }
 
 #[test]
-fn preview_is_batch_only_and_does_not_enter_sync_history() -> Result<()> {
-    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-    let mut config = Config::default();
-    config.repositories.push(Repository {
-        id: 1,
-        name: "Missing".into(),
-        path: root.path().join("missing"),
-        automatic: true,
-        interval_minutes: None,
-        push: true,
-        sync_mode: None,
-        branch: None,
-        group: None,
-        notification_policy: None,
-        inherit_sync_window: true,
-        sync_window: None,
-    });
-    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
-    worker.handle_async(Command::Preview(vec![1]))?;
-    let emitted: Vec<_> = events.try_iter().collect();
-    assert!(
-        emitted
-            .iter()
-            .any(|event| matches!(event, Event::PreviewStarted { count: 1 }))
-    );
-    assert!(emitted.iter().any(|event| {
-        matches!(
-            event,
-            Event::PreviewReady(previews)
-                if previews.len() == 1
-                    && previews[0].id == 1
-                    && previews[0].preview.blocker.is_some()
-        )
-    }));
-    assert!(!worker.busy.load(Ordering::Acquire));
-    assert!(worker.queued.is_empty());
-    Ok(())
-}
-
-#[test]
 fn missed_deadlines_coalesce_and_every_automatic_failure_has_an_event() -> Result<()> {
     let root = tempfile::tempdir_in(std::env::current_dir()?)?;
     let mut config = Config::default();
@@ -422,7 +382,8 @@ fn retry_and_group_actions_acknowledge_only_eligible_repositories() -> Result<()
     let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
     worker.last_status.insert(1, Status::Failed);
     worker.last_status.insert(2, Status::UpToDate);
-    worker.handle_async(Command::Retry(vec![1, 2, 99]))?;
+    let (completed, _updates) = mpsc::sync_channel(8);
+    worker.handle_async(Command::Retry(vec![1, 2, 99]), &completed)?;
     let retry_events: Vec<_> = events.try_iter().collect();
     assert!(retry_events.iter().any(|event| matches!(
         event,
@@ -435,7 +396,7 @@ fn retry_and_group_actions_acknowledge_only_eligible_repositories() -> Result<()
             .count(),
         1
     );
-    worker.handle_async(Command::SyncGroup(Some("WORK".into())))?;
+    worker.handle_async(Command::SyncGroup(Some("WORK".into())), &completed)?;
     let group_events: Vec<_> = events.try_iter().collect();
     assert!(group_events.iter().any(|event| matches!(
         event,

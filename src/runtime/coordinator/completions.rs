@@ -1,10 +1,10 @@
 use super::{
     ErrorSource, Event, HistoryOrigin, HistoryRecord, Instant, Ordering, Receiver, SyncComplete,
-    SyncUpdate, Worker,
+    SyncUpdate, SystemTime, Worker, next_automatic_deadline,
 };
 
 impl Worker {
-    pub(super) fn drain_completions(&mut self, completed: &Receiver<SyncUpdate>) {
+    pub(crate) fn drain_completions(&mut self, completed: &Receiver<SyncUpdate>) {
         while let Ok(update) = completed.try_recv() {
             match update {
                 SyncUpdate::Transfer {
@@ -17,6 +17,40 @@ impl Worker {
                     automatic,
                 }),
                 SyncUpdate::Complete(result) => self.complete_sync(result),
+                SyncUpdate::PreviewComplete {
+                    operation,
+                    order,
+                    reserved,
+                    directories,
+                    mut previews,
+                    failures,
+                } => {
+                    for id in reserved {
+                        self.previewing.remove(&id);
+                    }
+                    for directory in directories {
+                        self.preview_directories.remove(&directory);
+                    }
+                    previews.sort_by_key(|preview| {
+                        order
+                            .iter()
+                            .position(|id| *id == preview.id)
+                            .unwrap_or(usize::MAX)
+                    });
+                    for (id, name, message) in failures {
+                        self.emit(Event::PreviewFailed {
+                            operation: operation.clone(),
+                            id,
+                            name,
+                            message,
+                        });
+                    }
+                    self.emit(Event::PreviewReady {
+                        operation,
+                        previews,
+                    });
+                    self.refresh_activity();
+                }
             }
         }
     }
@@ -42,11 +76,15 @@ impl Worker {
         } else {
             outcome.last_success = self.successes.get(&completed.id).copied();
         }
+        let now = Instant::now();
+        let system_now = SystemTime::now();
         if let Some(repository) = repository
-            && let Some(interval) = self.config.effective_interval(repository)
-            && let Some(deadline) = Instant::now().checked_add(interval)
+            && let Some(deadline) =
+                next_automatic_deadline(&self.config, repository, now, system_now)
         {
             self.deadlines.insert(completed.id, deadline);
+        } else {
+            self.deadlines.remove(&completed.id);
         }
         let automatic = completed.attempt.is_automatic();
         if let Some(repository) = repository {
@@ -82,7 +120,8 @@ impl Worker {
             .lock()
             .expect("active operation slot poisoned")
             .is_some();
-        let count = self.queued.len() + self.active.len() + usize::from(serial);
+        let count =
+            self.queued.len() + self.active.len() + self.previewing.len() + usize::from(serial);
         self.pending.store(count, Ordering::Release);
         let active = count > 0;
         if self.busy.swap(active, Ordering::AcqRel) != active {

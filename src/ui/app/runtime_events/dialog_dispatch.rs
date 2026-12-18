@@ -5,7 +5,8 @@ use super::{Application, DialogState, Priority, RuntimeEvent, UpdateResult, dial
 fn opens_dialog(event: &RuntimeEvent, dialog: DialogState) -> bool {
     matches!(
         event,
-        RuntimeEvent::PreviewReady(_)
+        RuntimeEvent::PreviewReady { .. }
+            | RuntimeEvent::PreviewRejected { .. }
             | RuntimeEvent::Update {
                 automatic: false,
                 result: UpdateResult::Available { .. }
@@ -18,6 +19,10 @@ fn opens_dialog(event: &RuntimeEvent, dialog: DialogState) -> bool {
 }
 
 impl Application {
+    pub(in crate::ui::app) fn has_open_dialog(&self) -> bool {
+        self.modal.get().is_some() || self.native_modal.get() || self.bulk_view.borrow().is_some()
+    }
+
     pub(super) fn display_error(&self, message: &str) {
         self.announce(message, "gitnest.error", Priority::Important);
         if let Some(view) = self.bulk_view.borrow_mut().as_mut() {
@@ -41,7 +46,7 @@ impl Application {
 
     pub(super) fn dispatch_events(&self, events: Vec<RuntimeEvent>) {
         for event in events {
-            let dialog = if self.modal.get().is_some() {
+            let dialog = if self.has_open_dialog() {
                 DialogState::Open
             } else {
                 DialogState::Closed
@@ -53,7 +58,7 @@ impl Application {
             }
         }
         if !self.deferred_dialogs.borrow().is_empty()
-            && self.modal.get().is_none()
+            && !self.has_open_dialog()
             && !self.dispatching_dialog.get()
             && let Some(timer) = self.dialog_timer.borrow().as_ref()
             && !timer.is_running()
@@ -90,6 +95,24 @@ mod tests {
                 result: failure,
             },
             DialogState::Closed,
+        ));
+    }
+
+    #[test]
+    fn preview_rejections_are_deferred_when_their_error_would_open_a_dialog() {
+        assert!(opens_dialog(
+            &RuntimeEvent::PreviewRejected {
+                operation: gitnest::git::Cancellation::new(),
+                message: "selected repository disappeared".into(),
+            },
+            DialogState::Closed,
+        ));
+        assert!(opens_dialog(
+            &RuntimeEvent::PreviewRejected {
+                operation: gitnest::git::Cancellation::new(),
+                message: "selected repository disappeared".into(),
+            },
+            DialogState::Open,
         ));
     }
 }

@@ -64,7 +64,10 @@ fn bulk_messages(report: &BulkReport) -> (String, String) {
 impl Application {
     pub(super) fn find_repositories(self: &Rc<Self>) {
         let picker = DirDialog::builder(&self.frame, "Choose a folder to search", "").build();
-        if picker.show_modal() == ID_OK
+        self.native_modal.set(true);
+        let result = picker.show_modal();
+        self.native_modal.set(false);
+        if result == ID_OK
             && let Some(path) = picker.get_path()
         {
             self.open_bulk_dialog(Some(PathBuf::from(path)), None);
@@ -77,7 +80,10 @@ impl Application {
             .with_wildcard("TOML files (*.toml)|*.toml")
             .with_style(FileDialogStyle::Open | FileDialogStyle::FileMustExist)
             .build();
-        if picker.show_modal() != ID_OK {
+        self.native_modal.set(true);
+        let result = picker.show_modal();
+        self.native_modal.set(false);
+        if result != ID_OK {
             return;
         }
         if let Some(path) = picker.get_path() {
@@ -95,7 +101,10 @@ impl Application {
             .with_wildcard("TOML files (*.toml)|*.toml")
             .with_style(FileDialogStyle::Save | FileDialogStyle::OverwritePrompt)
             .build();
-        if picker.show_modal() != ID_OK {
+        self.native_modal.set(true);
+        let result = picker.show_modal();
+        self.native_modal.set(false);
+        if result != ID_OK {
             return;
         }
         if let Some(path) = picker.get_path() {

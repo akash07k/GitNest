@@ -326,6 +326,7 @@ impl Application {
             pending_preview: RefCell::new(None),
             deferred_dialogs: RefCell::new(std::collections::VecDeque::new()),
             dispatching_dialog: Cell::new(false),
+            native_modal: Cell::new(false),
             dialog_timer_failed: Cell::new(false),
             exit_after_dialog: Cell::new(false),
             last_focus: Cell::new(None),
@@ -338,7 +339,7 @@ impl Application {
             restore_signal,
             exit_signal,
             announcer,
-            announcer_failed: Cell::new(false),
+            announcer_failure_reported: Cell::new(false),
             search_due: RefCell::new(PendingSearch::default()),
         });
         app.bind();

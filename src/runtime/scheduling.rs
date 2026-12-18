@@ -4,6 +4,8 @@ use super::{
 };
 use chrono::{Datelike, Duration as ChronoDuration, LocalResult, TimeZone, Timelike};
 
+const WINDOW_OPENING_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl Worker {
     pub(super) fn reschedule(&mut self) {
         let now = Instant::now();
@@ -186,11 +188,12 @@ pub(super) fn deferred_deadline(
         return None;
     }
     let opening = next_window_open(window, system_now)?;
+    let opening = opening.checked_add(WINDOW_OPENING_MARGIN)?;
     let delay = opening.duration_since(system_now).ok()?;
     Some((now.checked_add(delay)?, opening))
 }
 
-fn next_automatic_deadline(
+pub(super) fn next_automatic_deadline(
     config: &Config,
     repository: &crate::config::Repository,
     now: Instant,
@@ -206,7 +209,10 @@ fn next_automatic_deadline(
         return Some(due);
     }
     let opening = next_window_open(window, system_due)?;
-    let delay = opening.duration_since(system_due).ok()?;
+    let delay = opening
+        .checked_add(WINDOW_OPENING_MARGIN)?
+        .duration_since(system_due)
+        .ok()?;
     due.checked_add(delay)
 }
 

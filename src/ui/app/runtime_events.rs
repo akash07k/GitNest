@@ -118,7 +118,7 @@ impl Application {
     }
 
     pub(super) fn announce(&self, message: &str, activity: &str, priority: Priority) {
-        if self.closing.get() || !windows::owns_foreground() || self.announcer_failed.get() {
+        if self.closing.get() || !windows::owns_foreground() {
             return;
         }
         if let Some(announcer) = &self.announcer {
@@ -126,8 +126,15 @@ impl Application {
             if !message.is_empty()
                 && let Err(error) = announcer.announce(&message, activity, priority)
             {
-                self.announcer_failed.set(true);
-                log::error!("UIA announcements disabled after error: {error:#}");
+                if !self.announcer_failure_reported.replace(true) {
+                    log::error!("UIA announcement failed: {error:#}");
+                    self.frame.set_status_text(
+                        "A UIA notification could not be delivered; later notifications will retry.",
+                        0,
+                    );
+                }
+            } else {
+                self.announcer_failure_reported.set(false);
             }
         }
     }
@@ -215,8 +222,9 @@ impl Application {
                 self.announce(&message, "gitnest.sync", Priority::Ordered);
             }
             event @ (RuntimeEvent::PreviewStarted { .. }
-            | RuntimeEvent::PreviewReady(_)
-            | RuntimeEvent::PreviewFailed { .. }) => self.handle_preview_event(event),
+            | RuntimeEvent::PreviewReady { .. }
+            | RuntimeEvent::PreviewFailed { .. }
+            | RuntimeEvent::PreviewRejected { .. }) => self.handle_preview_event(event),
             RuntimeEvent::Added { id } => {
                 self.search.change_value("");
                 self.filter.set_selection(0);

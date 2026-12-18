@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn second_launch_can_request_window_restore() -> Result<()> {
-        let scope = InstanceScope::detect();
+        let scope = InstanceScope::isolated_test();
         let signal = RestoreSignal::create(&scope)?;
         assert!(!signal.requested());
         request_restore(&scope)?;
