@@ -80,6 +80,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 cargo doc --no-deps
 cargo build --release
+.\tests\build_menu_tests.ps1
 .\tests\desktop_audio_tests.ps1
 ```
 

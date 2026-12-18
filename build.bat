@@ -1,5 +1,7 @@
 @echo off
 setlocal EnableExtensions
+set "ACTION="
+set "INTERACTIVE="
 
 cd /d "%~dp0" || (
     echo [ERROR] Could not open the GitNest project folder.
