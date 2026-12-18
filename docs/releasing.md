@@ -6,6 +6,9 @@ Unsigned binaries can show Windows SmartScreen or antivirus warnings.
 
 ## Local release artifacts
 
+Install .NET 10 or a later compatible .NET runtime. If .NET 10 is unavailable,
+the Velopack CLI can roll forward to a newer installed runtime.
+
 From the repository root:
 
 ```powershell
