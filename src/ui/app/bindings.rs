@@ -196,5 +196,24 @@ impl Application {
         });
         timer.start(250, false);
         *self.timer.borrow_mut() = Some(timer);
+        let dialog_timer = Timer::new(&self.frame);
+        let weak = Rc::downgrade(self);
+        dialog_timer.on_tick(move |_| {
+            if let Some(app) = weak.upgrade()
+                && !app.closing.get()
+                && app.modal.get().is_none()
+                && !app.dispatching_dialog.replace(true)
+            {
+                let event = app.deferred_dialogs.borrow_mut().pop_front();
+                if let Some(event) = event {
+                    app.handle_event(event);
+                }
+                app.dispatching_dialog.set(false);
+                if app.exit_after_dialog.replace(false) {
+                    app.exit_application();
+                }
+            }
+        });
+        *self.dialog_timer.borrow_mut() = Some(dialog_timer);
     }
 }

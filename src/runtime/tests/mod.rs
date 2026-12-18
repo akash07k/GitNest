@@ -43,6 +43,7 @@ fn worker(root: PathBuf, mut config: Config) -> Result<(Worker, Receiver<Event>)
             queued_ids: HashSet::new(),
             active: HashMap::new(),
             jobs: HashMap::new(),
+            discovery_jobs: Vec::new(),
             deadlines: HashMap::new(),
             clock_instant: Instant::now(),
             clock_system: chrono::Local::now().timestamp(),

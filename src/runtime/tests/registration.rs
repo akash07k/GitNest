@@ -1,6 +1,126 @@
 use super::*;
 
 #[test]
+fn clone_accepts_empty_child_in_nonempty_parent_and_preserves_nonempty_targets() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let remote = root.path().join("remote.git");
+    let output = std::process::Command::new("git")
+        .args(["init", "--bare"])
+        .arg(&remote)
+        .output()?;
+    ensure!(output.status.success(), "initializing fixture remote");
+    let parent = root.path().join("parent");
+    std::fs::create_dir(&parent)?;
+    let sibling = parent.join("keep.txt");
+    std::fs::write(&sibling, "sibling")?;
+    let empty = parent.join("empty");
+    std::fs::create_dir(&empty)?;
+    let git = Git::local_fixture()?;
+    let url = remote.to_str().context("test remote Unicode")?;
+    git.clone_repository(url, &empty, &Cancellation::new())?;
+    assert!(empty.join(".git").is_dir());
+    let occupied = parent.join("occupied");
+    std::fs::create_dir(&occupied)?;
+    let existing = occupied.join("keep.txt");
+    std::fs::write(&existing, "existing")?;
+    let error = git
+        .clone_repository(url, &occupied, &Cancellation::new())
+        .expect_err("a nonempty destination must be rejected");
+    assert!(format!("{error:#}").contains("new or empty"));
+    assert_eq!(std::fs::read_to_string(existing)?, "existing");
+    assert_eq!(std::fs::read_to_string(sibling)?, "sibling");
+    Ok(())
+}
+
+#[test]
+fn bulk_registration_commits_valid_entries_and_reports_duplicates_and_failures() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let first = empty_worktree(root.path(), "first")?;
+    let second = empty_worktree(root.path(), "second")?;
+    let invalid = root.path().join("missing");
+    let config = Config::load(root.path())?;
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    let mut enabled = RepositoryEntry::discovered(second.clone(), true);
+    enabled.push = false;
+    enabled.interval_minutes = Some(30);
+    let operation = Cancellation::new();
+    worker.handle(Command::AddRepositories {
+        repositories: vec![
+            RepositoryEntry::discovered(first.clone(), false),
+            RepositoryEntry::discovered(first.clone(), true),
+            RepositoryEntry::discovered(invalid.clone(), false),
+            enabled,
+        ],
+        cancellation: operation.clone(),
+    })?;
+    let report = events
+        .try_iter()
+        .find_map(|event| match event {
+            Event::BulkRegistrationFinished {
+                operation: finished,
+                result,
+            } if finished == operation => Some(result),
+            _ => None,
+        })
+        .context("bulk registration did not finish")?
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(report.added, vec![first.clone(), second.clone()]);
+    assert_eq!(report.skipped.len(), 2);
+    assert!(report.skipped.iter().any(|(path, _)| path == &first));
+    assert!(report.skipped.iter().any(|(path, _)| path == &invalid));
+    assert!(!report.cancelled);
+    let saved = Config::load(root.path())?;
+    assert_eq!(saved.repositories.len(), 2);
+    assert_ne!(saved.repositories[0].id, saved.repositories[1].id);
+    assert!(!saved.repositories[0].automatic);
+    assert!(saved.repositories[1].automatic);
+    assert!(!saved.repositories[1].push);
+    assert_eq!(saved.repositories[1].interval_minutes, Some(30));
+    Ok(())
+}
+
+#[test]
+fn bulk_registration_cancellation_and_save_failure_do_not_change_config() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+    let path = empty_worktree(root.path(), "repository")?;
+    let config = Config::load(root.path())?;
+    let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
+    let before = std::fs::read(root.path().join("config.toml"))?;
+    let operation = Cancellation::new();
+    assert!(operation.cancel());
+    worker.handle(Command::AddRepositories {
+        repositories: vec![RepositoryEntry::discovered(path.clone(), false)],
+        cancellation: operation.clone(),
+    })?;
+    assert!(events.try_iter().any(|event| matches!(
+        event,
+        Event::BulkRegistrationFinished { operation: finished, result: Ok(report) }
+            if finished == operation && report.cancelled && report.added.is_empty()
+    )));
+    assert_eq!(std::fs::read(root.path().join("config.toml"))?, before);
+    let config_path = root.path().join("config.toml");
+    let original_permissions = std::fs::metadata(&config_path)?.permissions();
+    let mut readonly = original_permissions.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&config_path, readonly)?;
+    let operation = Cancellation::new();
+    let result = worker.handle(Command::AddRepositories {
+        repositories: vec![RepositoryEntry::discovered(path, false)],
+        cancellation: operation.clone(),
+    });
+    std::fs::set_permissions(&config_path, original_permissions)?;
+    result?;
+    assert!(events.try_iter().any(|event| matches!(
+        event,
+        Event::BulkRegistrationFinished { operation: finished, result: Err(_) }
+            if finished == operation
+    )));
+    assert!(worker.config.repositories.is_empty());
+    assert_eq!(std::fs::read(config_path)?, before);
+    Ok(())
+}
+
+#[test]
 fn cancelled_clone_and_successful_clone_with_failed_registration_preserve_paths() -> Result<()> {
     let root = tempfile::tempdir_in(std::env::current_dir()?)?;
     let remote = root.path().join("remote.git");

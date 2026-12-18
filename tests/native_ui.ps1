@@ -24,7 +24,10 @@ function Invoke-Ui {
     param([string[]]$Arguments)
     $output = & winapp @Arguments --json 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "winapp failed: $($Arguments -join ' ')`n$($output -join "`n")"
+        $detail = if ($process) {
+            & winapp ui inspect -a "$($process.Id)" --depth 5 --json 2>&1
+        } else { @() }
+        throw "winapp failed: $($Arguments -join ' ')`n$($output -join "`n")`n$($detail -join "`n")"
     }
     ($output -join "`n") | ConvertFrom-Json
 }
@@ -34,7 +37,10 @@ function Assert-Element {
     $typeArguments = if ($Type) { @('--type', $Type) } else { @() }
     $ready = Invoke-Ui -Arguments (@('ui', 'wait-for', $Name) + $typeArguments + @(
         '-a', "$($process.Id)", '--timeout', '5000'))
-    if (-not $ready.found) { throw "Accessible $Type '$Name' did not appear." }
+    if (-not $ready.found) {
+        $tree = Invoke-Ui -Arguments @('ui', 'inspect', '--interactive', '-a', "$($process.Id)")
+        throw "Accessible $Type '$Name' did not appear. UI: $($tree | ConvertTo-Json -Depth 20 -Compress)"
+    }
     $result = Invoke-Ui -Arguments (@('ui', 'search', $Name) + $typeArguments + @(
         '-a', "$($process.Id)"))
     if ($result.matchCount -ne 1) {
@@ -87,6 +93,30 @@ try {
     Assert-Element 'Automatic sync window' 'ComboBox'
     Assert-Element 'Automatic sync notifications' 'ComboBox'
     Assert-Element 'Load local branches' 'Button'
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Clone from GitHub', '--type', 'TabItem',
+        '--action', 'select', '-a', "$($process.Id)")
+    Assert-Element 'GitHub URL' 'Edit'
+    Assert-Element 'Parent folder' 'Edit'
+    Assert-Element 'Repository folder name' 'Edit'
+    Assert-Element 'Clone destination' 'Edit'
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', $work, '--verbatim',
+        '--target', 'Parent folder', '--via', 'send-input', '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'https://github.com/example/project.git',
+        '--verbatim', '--target', 'GitHub URL', '--via', 'send-input', '-a', "$($process.Id)")
+    $destination = Invoke-Ui -Arguments @('ui', 'get-value', 'Clone destination',
+        '--type', 'Edit', '-a', "$($process.Id)")
+    if ($destination.text -ne (Join-Path $work 'project')) {
+        throw "Clone destination did not use the parent and suggested folder: $($destination.text)"
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+a', '--target',
+        'Repository folder name', '--via', 'send-input', '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'custom', '--verbatim', '--target',
+        'Repository folder name', '--via', 'send-input', '-a', "$($process.Id)")
+    $destination = Invoke-Ui -Arguments @('ui', 'get-value', 'Clone destination',
+        '--type', 'Edit', '-a', "$($process.Id)")
+    if ($destination.text -ne (Join-Path $work 'custom')) {
+        throw 'Editing the repository folder did not update the clone destination.'
+    }
     $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Cancel', '-a', "$($process.Id)")
     $closed = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -97,6 +127,138 @@ try {
     if (@($tree.windows).Count -ne 1 -or $tree.windows[0].title -ne 'GitNest') {
         throw 'Cancel did not close the idle Add dialog.'
     }
+    $repository = Join-Path $work 'fixture-repository'
+    $null = New-Item -ItemType Directory -Path $repository
+    & git -C $repository init -b main 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the import fixture.' }
+    & git -C $repository remote add origin 'https://github.com/example/project.git' 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure the import fixture.' }
+    $import = Join-Path $work 'import.toml'
+    @"
+version = 1
+[[repositories]]
+name = 'Import fixture'
+path = '$repository'
+automatic = true
+push = false
+inherit_sync_window = true
+[[repositories]]
+name = 'Missing fixture'
+path = '$(Join-Path $work 'missing')'
+automatic = false
+push = true
+inherit_sync_window = true
+"@ | Set-Content -LiteralPath $import -Encoding utf8
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'File', '--type', 'MenuItem',
+        '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Import Repository List...',
+        '--type', 'MenuItem', '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'wait-for', 'File name:', '--type', 'Edit',
+        '-a', "$($process.Id)", '--timeout', '5000')
+    $windows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($process.Id)")
+    $picker = $windows | Where-Object { $_.title -eq 'Import repository list' } |
+        Select-Object -First 1
+    if (-not $picker) { throw 'The repository list picker was not discoverable.' }
+    $null = Invoke-Ui -Arguments @('ui', 'set-value', '1148', $import,
+        '--type', 'Edit', '-w', "$($picker.hwnd)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', '1', '--type', 'Button',
+        '-w', "$($picker.hwnd)")
+    Assert-Element 'Repositories to add' 'List'
+    Assert-Element 'Select all available' 'Button'
+    Assert-Element 'Clear selection' 'Button'
+    Assert-Element 'Repository discovery and import status' 'Document'
+    $closeButton = Invoke-Ui -Arguments @('ui', 'search', 'Cancel', '--type', 'Button',
+        '-a', "$($process.Id)")
+    $closeSelector = $closeButton.matches[0].selector
+    $status = Invoke-Ui -Arguments @('ui', 'get-value', 'Repository discovery and import status',
+        '--type', 'Document', '-a', "$($process.Id)")
+    if (-not $status.text.Contains('automatic-sync settings will be restored')) {
+        throw 'Import did not warn that automatic synchronization settings are restored.'
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Select all available',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $selected = Invoke-Ui -Arguments @('ui', 'get-property', 'Import fixture', '--type', 'ListItem',
+        '--property', 'IsSelected', '-a', "$($process.Id)")
+    if ($selected.properties.IsSelected -ne 'True') { throw 'Select all did not select the available entry.' }
+    $missing = Invoke-Ui -Arguments @('ui', 'get-property', 'Missing fixture', '--type', 'ListItem',
+        '--property', 'IsSelected', '-a', "$($process.Id)")
+    if ($missing.properties.IsSelected -ne 'False') { throw 'Select all selected an unavailable entry.' }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Clear selection',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $selected = Invoke-Ui -Arguments @('ui', 'get-property', 'Import fixture', '--type', 'ListItem',
+        '--property', 'IsSelected', '-a', "$($process.Id)")
+    if ($selected.properties.IsSelected -ne 'False') { throw 'Clear selection did not clear the entry.' }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Select all available',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Add selected',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 200
+        $status = Invoke-Ui -Arguments @('ui', 'get-value', 'Repository discovery and import status',
+            '--type', 'Document', '-a', "$($process.Id)")
+    } while (-not $status.text.Contains('Added 1 repositories') -and $wait.ElapsedMilliseconds -lt 10000)
+    if (-not $status.text.Contains('Added 1 repositories')) {
+        throw "Import did not finish successfully: $($status.text)"
+    }
+    $saved = Get-Content -LiteralPath (Join-Path $work 'config.toml') -Raw
+    if (-not $saved.Contains('Import fixture') -or -not $saved.Contains('automatic = true') -or
+        $saved.Contains('Missing fixture')) {
+        throw 'Import did not persist the selected repository and its automatic setting.'
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', $closeSelector, '--type', 'Button',
+        '-a', "$($process.Id)")
+    $scanRoot = Join-Path $work 'scan-root'
+    $scanRepository = Join-Path $scanRoot 'nested\discovered-repository'
+    $null = New-Item -ItemType Directory -Path $scanRepository -Force
+    & git -C $scanRepository init -b main 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the discovery fixture.' }
+    & git -C $scanRepository remote add origin 'https://github.com/example/discovered.git' 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure the discovery fixture.' }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'File', '--type', 'MenuItem',
+        '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Find Repositories...',
+        '--type', 'MenuItem', '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'wait-for', '1152', '--type', 'Edit',
+        '-a', "$($process.Id)", '--timeout', '5000')
+    $windows = Invoke-Ui -Arguments @('ui', 'list-windows', '-a', "$($process.Id)")
+    $picker = $windows | Where-Object { $_.title -eq 'Choose a folder to search' } |
+        Select-Object -First 1
+    if (-not $picker) { throw 'The repository discovery folder picker was not discoverable.' }
+    $null = Invoke-Ui -Arguments @('ui', 'set-value', '1152', $scanRoot,
+        '--type', 'Edit', '-w', "$($picker.hwnd)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', '1', '--type', 'Button', '-w', "$($picker.hwnd)")
+    $null = Invoke-Ui -Arguments @('ui', 'wait-for', 'discovered-repository', '--type', 'ListItem',
+        '-a', "$($process.Id)", '--timeout', '10000')
+    $closeButton = Invoke-Ui -Arguments @('ui', 'search', 'Cancel', '--type', 'Button',
+        '-a', "$($process.Id)")
+    $closeSelector = $closeButton.matches[0].selector
+    $automatic = Invoke-Ui -Arguments @('ui', 'get-property', 'Automatically synchronize added repositories',
+        '--type', 'CheckBox', '--property', 'ToggleState', '-a', "$($process.Id)")
+    if ($automatic.properties.ToggleState -ne 'Off') {
+        throw 'Discovery enabled automatic synchronization by default.'
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Select all available',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Add selected',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $wait.Restart()
+    do {
+        Start-Sleep -Milliseconds 200
+        $status = Invoke-Ui -Arguments @('ui', 'get-value', 'Repository discovery and import status',
+            '--type', 'Document', '-a', "$($process.Id)")
+    } while (-not $status.text.Contains('Added 1 repositories') -and $wait.ElapsedMilliseconds -lt 10000)
+    if (-not $status.text.Contains('Added 1 repositories')) {
+        throw "Discovery did not finish adding the repository: $($status.text)"
+    }
+    $saved = Get-Content -LiteralPath (Join-Path $work 'config.toml') -Raw
+    $blocks = [regex]::Matches($saved, '(?ms)^\[\[repositories\]\].*?(?=^\[\[|\z)')
+    $discovered = @($blocks | Where-Object { $_.Value.Contains('discovered-repository') })
+    if ($discovered.Count -ne 1 -or -not $discovered[0].Value.Contains('automatic = false')) {
+        throw 'The discovered repository was not persisted with automatic synchronization disabled.'
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', $closeSelector, '--type', 'Button',
+        '-a', "$($process.Id)")
     $null = Invoke-Ui -Arguments @('ui', 'send-keys', 'ctrl+,', '--via', 'send-input',
         '-a', "$($process.Id)")
     Assert-Element 'Synchronization policy' 'ComboBox'

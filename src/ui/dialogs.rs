@@ -202,10 +202,33 @@ impl RepositoryForm {
         initial: &RepositoryInput,
         groups: &[String],
     ) -> Self {
+        Self::build_with_path_label(parent, sizer, initial, groups, false)
+    }
+
+    pub(super) fn build_for_clone(
+        parent: Panel,
+        sizer: BoxSizer,
+        initial: &RepositoryInput,
+        groups: &[String],
+    ) -> Self {
+        Self::build_with_path_label(parent, sizer, initial, groups, true)
+    }
+
+    fn build_with_path_label(
+        parent: Panel,
+        sizer: BoxSizer,
+        initial: &RepositoryInput,
+        groups: &[String],
+        clone: bool,
+    ) -> Self {
         let path = label_field(
             &parent,
             sizer,
-            "&Local folder:",
+            if clone {
+                "&Parent folder:"
+            } else {
+                "&Local folder:"
+            },
             &super::display_path(&initial.path),
         );
         let browse = Button::builder(&parent).with_label("&Browse...").build();
@@ -239,7 +262,8 @@ impl RepositoryForm {
         name.on_text_changed(move |_| edited.set(true));
         let edited = Rc::clone(&name_edited);
         path.on_text_changed(move |event| {
-            if !edited.get()
+            if !clone
+                && !edited.get()
                 && let Some(folder) = PathBuf::from(path.get_value().trim()).file_name()
             {
                 name.change_value(&folder.to_string_lossy());
@@ -339,6 +363,12 @@ impl RepositoryForm {
 
     pub(super) fn path_control(&self) -> TextCtrl {
         self.path
+    }
+
+    pub(super) fn suggest_name(&self, name: &str) {
+        if !self.name_edited.get() {
+            self.name.change_value(name);
+        }
     }
 }
 

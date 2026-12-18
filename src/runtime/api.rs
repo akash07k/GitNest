@@ -24,6 +24,14 @@ pub enum Command {
         sync_window: Option<SyncWindow>,
         cancellation: Cancellation,
     },
+    Discover {
+        root: PathBuf,
+        cancellation: Cancellation,
+    },
+    AddRepositories {
+        repositories: Vec<crate::repository_list::RepositoryEntry>,
+        cancellation: Cancellation,
+    },
     Clone {
         url: String,
         path: PathBuf,
@@ -59,6 +67,13 @@ pub struct PreviewItem {
     pub id: u64,
     pub name: String,
     pub preview: SyncPreview,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BulkReport {
+    pub added: Vec<PathBuf>,
+    pub skipped: Vec<(PathBuf, String)>,
+    pub cancelled: bool,
 }
 
 /// Worker results, consumed by the main thread without transporting any GUI handles.
@@ -125,6 +140,18 @@ pub enum Event {
     RegistrationProgress {
         operation: Cancellation,
         detail: String,
+    },
+    DiscoveryProgress {
+        operation: Cancellation,
+        path: PathBuf,
+    },
+    DiscoveryFinished {
+        operation: Cancellation,
+        result: std::result::Result<crate::discovery::ScanReport, String>,
+    },
+    BulkRegistrationFinished {
+        operation: Cancellation,
+        result: std::result::Result<BulkReport, String>,
     },
     Update {
         automatic: bool,
@@ -243,6 +270,7 @@ impl Runtime {
             queued_ids: HashSet::new(),
             active: HashMap::new(),
             jobs: HashMap::new(),
+            discovery_jobs: Vec::new(),
             deadlines: HashMap::new(),
             clock_instant: std::time::Instant::now(),
             clock_system: chrono::Local::now().timestamp(),
@@ -285,6 +313,8 @@ impl Runtime {
         let registration = match &command {
             Command::AddExisting { cancellation, .. }
             | Command::Clone { cancellation, .. }
+            | Command::Discover { cancellation, .. }
+            | Command::AddRepositories { cancellation, .. }
             | Command::ListLocalBranches { cancellation, .. }
             | Command::ListRemoteBranches { cancellation, .. } => Some(cancellation.clone()),
             _ => None,

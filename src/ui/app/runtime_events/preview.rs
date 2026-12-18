@@ -1,5 +1,6 @@
 use super::{Application, Command, PreviewAction, Priority, RuntimeEvent, dialogs};
 use crate::runtime::PreviewItem;
+use crate::ui::app::Modal;
 
 impl Application {
     pub(super) fn handle_preview_event(&self, event: RuntimeEvent) {
@@ -36,7 +37,23 @@ impl Application {
                     "gitnest.preview",
                     Priority::Ordered,
                 );
-                if dialogs::confirm_sync_preview(&self.frame, &previews) {
+                let confirmed = dialogs::confirm_sync_preview(
+                    &self.frame,
+                    &previews,
+                    |dialog, message, accept, cancel| {
+                        self.modal.set(Some(Modal {
+                            dialog,
+                            message,
+                            accept,
+                            cancel,
+                        }));
+                    },
+                );
+                self.modal.set(None);
+                if self.closing.get() || self.exit_after_dialog.get() {
+                    return;
+                }
+                if confirmed {
                     match pending.action {
                         PreviewAction::Sync => self.send(Command::Sync(pending.ids)),
                         PreviewAction::Retry => self.send(Command::Retry(pending.ids)),

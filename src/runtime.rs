@@ -5,7 +5,7 @@ use crate::git::{
     Cancellation, Git, Outcome, RemoteBranches, Status, SyncPolicy, SyncPolicyGate, SyncPreview,
 };
 use crate::history::{HistoryOrigin, HistoryRecord, HistoryStore};
-use crate::{config, logging, updates};
+use crate::{config, discovery, logging, repository_list::RepositoryEntry, updates};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,8 @@ mod coordinator;
 mod scheduling;
 
 pub use api::{
-    Command, ErrorSource, Event, Phase, PreviewItem, RegistrationResult, Runtime, UpdateResult,
+    BulkReport, Command, ErrorSource, Event, Phase, PreviewItem, RegistrationResult, Runtime,
+    UpdateResult,
 };
 #[cfg(test)]
 use commands::NewRepository;

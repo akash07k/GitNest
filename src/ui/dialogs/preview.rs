@@ -3,7 +3,11 @@ use wxdragon::prelude::*;
 use super::footer;
 use crate::runtime::PreviewItem;
 
-pub(crate) fn confirm_sync_preview(parent: &impl WxWidget, previews: &[PreviewItem]) -> bool {
+pub(crate) fn confirm_sync_preview(
+    parent: &impl WxWidget,
+    previews: &[PreviewItem],
+    on_open: impl FnOnce(Dialog, TextCtrl, Button, Button),
+) -> bool {
     let dialog = Dialog::builder(parent, "Preview synchronization")
         .with_size(820, 600)
         .build();
@@ -91,6 +95,7 @@ pub(crate) fn confirm_sync_preview(parent: &impl WxWidget, previews: &[PreviewIt
     cancel.set_default();
     let blocked = previews.is_empty() || previews.iter().any(|item| item.preview.blocker.is_some());
     sync.enable(!blocked);
+    on_open(dialog, details, sync, cancel);
     dialog.set_sizer(layout, true);
     dialog.centre();
     let confirmed = dialog.show_modal() == ID_OK;

@@ -12,11 +12,11 @@ use wxdragon::{
 
 use super::{
     ABOUT, ADD, Application, BranchPicker, BranchSource, CHECK_UPDATES, COLUMNS, COPY_DIAGNOSTICS,
-    COPY_PATH, COPY_ROWS, Cancellation, Command, Config, EXIT, GroupFilter, HIDE, HISTORY, Hotkey,
-    LOGS, OPEN_FOLDER, PAUSE, PREFERENCES, PROPERTIES, PendingBranches, PendingPreview,
-    PendingRegistration, PreviewAction, Priority, REMOVE, RESTORE, RETRY_SELECTED, SYNC_ALL,
-    SYNC_GROUP, SYNC_SELECTED, SaveKind, StartupPreference, format_copied_rows, startup_mode,
-    windows,
+    COPY_PATH, COPY_ROWS, Cancellation, Command, Config, EXIT, EXPORT_REPOSITORIES,
+    FIND_REPOSITORIES, GroupFilter, HIDE, HISTORY, Hotkey, IMPORT_REPOSITORIES, LOGS, OPEN_FOLDER,
+    PAUSE, PREFERENCES, PROPERTIES, PendingBranches, PendingPreview, PendingRegistration,
+    PreviewAction, Priority, REMOVE, RESTORE, RETRY_SELECTED, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED,
+    SaveKind, StartupPreference, format_copied_rows, startup_mode, windows,
 };
 
 impl Application {
@@ -256,6 +256,9 @@ impl Application {
         }
         match id {
             ADD => self.add_dialog(),
+            FIND_REPOSITORIES => self.find_repositories(),
+            IMPORT_REPOSITORIES => self.import_repositories(),
+            EXPORT_REPOSITORIES => self.export_repositories(),
             SYNC_SELECTED => {
                 let selected = self.selected();
                 if !selected.is_empty() {
@@ -413,7 +416,7 @@ impl Application {
                     "About GitNest").with_style(MessageDialogStyle::OK | MessageDialogStyle::IconInformation).build().show_modal();
             }
             EXIT => {
-                if self.modal.get().is_some() {
+                if self.modal.get().is_some() || self.dispatching_dialog.get() {
                     self.restore();
                     return;
                 }

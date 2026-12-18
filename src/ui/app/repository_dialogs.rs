@@ -1,5 +1,10 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
+use anyhow::{Result, ensure};
 use gitnest::config::SyncMode;
 use wxdragon::{
     event::{EventType, WxEvtHandler},
@@ -13,6 +18,52 @@ use super::{
     AddInput, Application, BranchPicker, BranchSource, Cancellation, Command, Modal, Priority,
     RepositoryForm, RepositoryInput, SaveKind, dialogs,
 };
+
+fn suggested_clone_folder(url: &str) -> Option<&str> {
+    let url = url.trim();
+    gitnest::git::validate_github_url(url).ok()?;
+    let repo = url.trim_end_matches('/').rsplit('/').next()?;
+    Some(repo.strip_suffix(".git").unwrap_or(repo))
+}
+
+fn clone_target(parent: &Path, name: &str) -> Result<PathBuf> {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let numbered_device = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|number| {
+            matches!(number.as_bytes(), [b'1'..=b'9'])
+                || matches!(number, "\u{00b9}" | "\u{00b2}" | "\u{00b3}")
+        });
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered_device;
+    ensure!(
+        !name.is_empty()
+            && name == name.trim()
+            && !matches!(name, "." | "..")
+            && !name.ends_with('.')
+            && !name
+                .chars()
+                .any(|ch| ch.is_control() || "<>:\"/\\|?*".contains(ch))
+            && !reserved,
+        "enter a valid Windows repository folder name"
+    );
+    Ok(parent.join(name))
+}
+
+fn show_clone_destination(parent: TextCtrl, name: TextCtrl, destination: TextCtrl) {
+    let parent = parent.get_value();
+    let value = if parent.trim().is_empty() {
+        String::new()
+    } else {
+        clone_target(Path::new(parent.trim()), &name.get_value())
+            .map(|path| super::super::display_path(&path))
+            .unwrap_or_default()
+    };
+    destination.change_value(&value);
+}
 
 impl Application {
     pub(super) fn add_dialog(self: &Rc<Self>) {
@@ -74,7 +125,25 @@ impl Application {
         let clone_panel = Panel::builder(&notebook).build();
         let clone_layout = BoxSizer::builder(Orientation::Vertical).build();
         let url = dialogs::label_field(&clone_panel, clone_layout, "&GitHub URL:", "");
-        let cloning = RepositoryForm::build(clone_panel, clone_layout, &initial, &groups);
+        let cloning = RepositoryForm::build_for_clone(clone_panel, clone_layout, &initial, &groups);
+        let clone_folder =
+            dialogs::label_field(&clone_panel, clone_layout, "Repository &folder name:", "");
+        let clone_destination =
+            dialogs::label_field(&clone_panel, clone_layout, "Clone destination:", "");
+        clone_destination.set_editable(false);
+        let folder_edited = Rc::new(Cell::new(false));
+        let clone_parent = cloning.path_control();
+        let preview_form = cloning.clone();
+        let edited = Rc::clone(&folder_edited);
+        clone_folder.on_text_changed(move |_| {
+            edited.set(true);
+            preview_form.suggest_name(clone_folder.get_value().trim());
+            show_clone_destination(clone_parent, clone_folder, clone_destination);
+        });
+        clone_parent.on_text_changed(move |event| {
+            show_clone_destination(clone_parent, clone_folder, clone_destination);
+            event.skip(true);
+        });
         let (clone_branch, load_remote) =
             BranchPicker::build(clone_panel, clone_layout, BranchSource::Remote, None);
         let clone_notification = dialogs::notification_policy_choice(
@@ -100,7 +169,16 @@ impl Application {
         });
         let weak = Rc::downgrade(self);
         let changed_branch = clone_branch.clone();
+        let suggest_form = cloning.clone();
+        let edited = Rc::clone(&folder_edited);
         url.on_text_changed(move |_| {
+            if !edited.get() {
+                let value = url.get_value();
+                let suggestion = suggested_clone_folder(&value).unwrap_or_default();
+                clone_folder.change_value(suggestion);
+                suggest_form.suggest_name(suggestion);
+                show_clone_destination(clone_parent, clone_folder, clone_destination);
+            }
             if let Some(app) = weak.upgrade() {
                 app.cancel_branch_lookup();
                 changed_branch.set_branches(Vec::new(), None, None);
@@ -128,9 +206,13 @@ impl Application {
         accept.on_click(move |_| {
             if let Some(app) = weak.upgrade() {
                 let request = if notebook.selection() == 1 {
-                    cloning.input().map(|repository| AddInput::Clone {
-                        url: url.get_value(),
-                        repository,
+                    cloning.input().and_then(|mut repository| {
+                        repository.path =
+                            clone_target(&repository.path, &clone_folder.get_value())?;
+                        Ok(AddInput::Clone {
+                            url: url.get_value(),
+                            repository,
+                        })
                     })
                 } else {
                     submitted_existing.input().map(AddInput::Existing)
@@ -428,5 +510,43 @@ impl Application {
         self.modal.set(None);
         dialog.destroy();
         self.restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clone_folder_suggestion_and_destination_are_safe() -> Result<()> {
+        for url in [
+            "https://github.com/example/project.git",
+            "git@github.com:example/project",
+            "ssh://git@github.com/example/project/",
+        ] {
+            assert_eq!(suggested_clone_folder(url), Some("project"));
+        }
+        assert_eq!(suggested_clone_folder("https://example.com/a/b"), None);
+        assert_eq!(
+            clone_target(Path::new("parent"), "project")?,
+            Path::new("parent").join("project")
+        );
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "CON",
+            "com1.txt",
+            "LPT\u{00b9}",
+            "CONOUT$",
+            "name.",
+            "name ",
+            "a:b",
+        ] {
+            assert!(clone_target(Path::new("parent"), name).is_err(), "{name:?}");
+        }
+        Ok(())
     }
 }

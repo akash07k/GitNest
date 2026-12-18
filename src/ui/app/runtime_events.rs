@@ -13,6 +13,7 @@ use super::{
     should_announce_status, should_show_sync_balloon, windows,
 };
 
+mod dialog_dispatch;
 mod preview;
 mod sync_status;
 
@@ -26,7 +27,9 @@ impl Application {
         self.announce(message, "gitnest.error", Priority::Important);
         if let Some(modal) = self.modal.get() {
             modal.message.change_value(message);
-            if self.pending_save.borrow().is_none() && self.pending_registration.borrow().is_none()
+            if !self.dispatching_dialog.get()
+                && self.pending_save.borrow().is_none()
+                && self.pending_registration.borrow().is_none()
             {
                 modal.accept.enable(true);
                 modal.cancel.enable(true);
@@ -44,7 +47,9 @@ impl Application {
             self.restore();
         }
         if self.exit_signal.requested() {
-            if let Some(modal) = self.modal.get() {
+            if !self.dispatching_dialog.get()
+                && let Some(modal) = self.modal.get()
+            {
                 modal.dialog.end_modal(ID_CANCEL);
             }
             self.exit_application();
@@ -75,7 +80,7 @@ impl Application {
                 } else {
                     ForegroundState::Background
                 },
-                if self.modal.get().is_some() {
+                if self.modal.get().is_some() || self.dispatching_dialog.get() {
                     DialogState::Open
                 } else {
                     DialogState::Closed
@@ -91,9 +96,7 @@ impl Application {
             .borrow()
             .as_ref()
             .map_or_default(Runtime::try_events);
-        for event in events {
-            self.handle_event(event);
-        }
+        self.dispatch_events(events);
         if self
             .pending_exit
             .take_ready(self.pending_save.borrow().as_ref())
@@ -416,6 +419,15 @@ impl Application {
                         Priority::Ordered,
                     );
                 }
+            }
+            RuntimeEvent::DiscoveryProgress { operation, path } => {
+                self.discovery_progress(&operation, &path);
+            }
+            RuntimeEvent::DiscoveryFinished { operation, result } => {
+                self.discovery_finished(&operation, result);
+            }
+            RuntimeEvent::BulkRegistrationFinished { operation, result } => {
+                self.bulk_finished(&operation, result);
             }
             RuntimeEvent::Branches { operation, result } => {
                 let matches = self

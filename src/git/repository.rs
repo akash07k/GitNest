@@ -4,6 +4,23 @@ use super::{
 };
 
 impl Git {
+    pub(crate) fn is_bare_root(&self, path: &Path, cancellation: &Cancellation) -> Result<bool> {
+        let bare = self.checked(
+            Some(path),
+            &["rev-parse", "--is-bare-repository"],
+            cancellation,
+        )?;
+        if bare.trim() != "true" {
+            return Ok(false);
+        }
+        let git_dir = self.checked(
+            Some(path),
+            &["rev-parse", "--absolute-git-dir"],
+            cancellation,
+        )?;
+        Ok(std::fs::canonicalize(git_dir.trim())? == std::fs::canonicalize(path)?)
+    }
+
     #[cfg(test)]
     pub(crate) fn local_fixture() -> Result<Self> {
         let mut git = Self::discover()?;

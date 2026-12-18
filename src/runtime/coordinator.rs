@@ -36,6 +36,7 @@ pub(super) struct Worker {
     pub(super) queued_ids: HashSet<u64>,
     pub(super) active: HashMap<u64, ActiveSync>,
     pub(super) jobs: HashMap<u64, JoinHandle<()>>,
+    pub(super) discovery_jobs: Vec<JoinHandle<()>>,
     pub(super) deadlines: HashMap<u64, Instant>,
     pub(super) clock_instant: Instant,
     pub(super) clock_system: i64,
@@ -87,6 +88,7 @@ impl Worker {
         }
         self.reschedule();
         while !self.stopping.load(Ordering::Acquire) {
+            self.reap_discovery(false);
             self.recheck_clock();
             self.queue_due();
             self.dispatch(&completed_sender);
@@ -162,6 +164,7 @@ impl Worker {
             }
         }
         let _ = self.shutdown.cancel();
+        self.reap_discovery(true);
         for (_, cancellation) in self
             .active_cancellations
             .lock()
@@ -179,6 +182,20 @@ impl Worker {
         self.drain_completions(&completed);
     }
 
+    fn reap_discovery(&mut self, wait: bool) {
+        let mut pending = Vec::new();
+        for job in self.discovery_jobs.drain(..) {
+            if wait || job.is_finished() {
+                if job.join().is_err() {
+                    log::error!("repository discovery worker panicked");
+                }
+            } else {
+                pending.push(job);
+            }
+        }
+        self.discovery_jobs = pending;
+    }
+
     pub(super) fn cancel_queued_registration(&self, command: &Command) {
         if let Command::AddExisting { cancellation, .. } | Command::Clone { cancellation, .. } =
             command
@@ -187,6 +204,21 @@ impl Worker {
             self.emit(Event::RegistrationFinished {
                 operation: cancellation.clone(),
                 result: RegistrationResult::Cancelled,
+            });
+        } else if let Command::Discover { cancellation, .. } = command {
+            let _ = cancellation.cancel();
+            self.emit(Event::DiscoveryFinished {
+                operation: cancellation.clone(),
+                result: Err("Repository discovery cancelled.".into()),
+            });
+        } else if let Command::AddRepositories { cancellation, .. } = command {
+            let _ = cancellation.cancel();
+            self.emit(Event::BulkRegistrationFinished {
+                operation: cancellation.clone(),
+                result: Ok(super::BulkReport {
+                    cancelled: true,
+                    ..super::BulkReport::default()
+                }),
             });
         } else if let Command::ListLocalBranches { cancellation, .. }
         | Command::ListRemoteBranches { cancellation, .. } = command

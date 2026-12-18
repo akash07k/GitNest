@@ -1,14 +1,29 @@
 use super::{
-    Arc, Attempt, Cancellation, Command, Config, Context, ErrorSource, Event, HashSet, Instant,
-    NotificationPolicy, Ordering, PathBuf, Phase, RegistrationResult, RemoteBranches, Repository,
-    Result, SyncWindow, SystemTime, UpdateResult, Worker, bail, changed_deadlines, config, ensure,
-    logging, thread, updates,
+    Arc, Attempt, BulkReport, Cancellation, Command, Config, Context, ErrorSource, Event, HashSet,
+    Instant, NotificationPolicy, Ordering, PathBuf, Phase, RegistrationResult, RemoteBranches,
+    Repository, RepositoryEntry, Result, SyncWindow, SystemTime, UpdateResult, Worker, bail,
+    changed_deadlines, config, discovery, ensure, logging, thread, updates,
 };
 
 #[derive(Clone, Copy)]
 enum UpdateAction {
     Check,
     Install,
+}
+
+fn check_update(check: impl FnOnce() -> Result<updates::Status>) -> UpdateResult {
+    match check() {
+        Ok(updates::Status::Available {
+            version,
+            release_notes,
+        }) => UpdateResult::Available {
+            version,
+            release_notes,
+        },
+        Ok(updates::Status::Current) => UpdateResult::Current,
+        Ok(updates::Status::Unmanaged) => UpdateResult::Unmanaged,
+        Err(error) => UpdateResult::Failed(format!("{error:#}")),
+    }
 }
 
 pub(super) struct NewRepository {
@@ -59,6 +74,55 @@ impl Worker {
             }
             Command::Preview(_) | Command::Retry(_) | Command::SyncGroup(_) => {
                 bail!("preview, retry, and group synchronization must be queued asynchronously")
+            }
+            Command::Discover { root, cancellation } => {
+                let token = cancellation.combined_with(&self.shutdown);
+                let registered: Vec<_> = self
+                    .config
+                    .repositories
+                    .iter()
+                    .map(|r| r.path.clone())
+                    .collect();
+                let events = self.events.clone();
+                let operation = cancellation.clone();
+                let git = self.git.clone();
+                match thread::Builder::new()
+                    .name("gitnest-discovery".into())
+                    .spawn(move || {
+                        let mut last = Instant::now()
+                            .checked_sub(std::time::Duration::from_secs(1))
+                            .unwrap_or_else(Instant::now);
+                        let result = discovery::scan(&root, &registered, &git, &token, |path| {
+                            if last.elapsed() >= std::time::Duration::from_millis(250) {
+                                let _ = events.send(Event::DiscoveryProgress {
+                                    operation: operation.clone(),
+                                    path: path.to_path_buf(),
+                                });
+                                last = Instant::now();
+                            }
+                        })
+                        .map_err(|error| logging::redact(&format!("{error:#}")));
+                        let _ = events.send(Event::DiscoveryFinished { operation, result });
+                    }) {
+                    Ok(job) => self.discovery_jobs.push(job),
+                    Err(error) => self.emit(Event::DiscoveryFinished {
+                        operation: cancellation,
+                        result: Err(format!("starting repository discovery: {error}")),
+                    }),
+                }
+            }
+            Command::AddRepositories {
+                repositories,
+                cancellation,
+            } => {
+                let token = cancellation.combined_with(&self.shutdown);
+                let result = self
+                    .register_many(repositories, &token)
+                    .map_err(|error| logging::redact(&format!("{error:#}")));
+                self.emit(Event::BulkRegistrationFinished {
+                    operation: cancellation,
+                    result,
+                });
             }
             Command::AddExisting {
                 path,
@@ -260,6 +324,79 @@ impl Worker {
         Ok(())
     }
 
+    fn register_many(
+        &mut self,
+        repositories: Vec<RepositoryEntry>,
+        token: &Cancellation,
+    ) -> Result<BulkReport> {
+        let mut next = self.config.clone();
+        let mut report = BulkReport::default();
+        for entry in repositories {
+            if token.is_cancelled() {
+                report.cancelled = true;
+                break;
+            }
+            let original = entry.path.clone();
+            let candidate = (|| -> Result<Config> {
+                let path = config::resolve_path(&self.root, &entry.path)?;
+                ensure!(
+                    !next.repositories.iter().any(|existing| existing
+                        .path
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&path.to_string_lossy())),
+                    "repository folder is already registered"
+                );
+                let id = next
+                    .next_repository_id()
+                    .context("repository identity range exhausted")?;
+                let mut repository = entry.into_repository(id);
+                repository.path = self.git.worktree(&path, token)?;
+                if let Some(selected) = &repository.branch {
+                    ensure!(
+                        self.git
+                            .local_branches(&repository.path, token)?
+                            .contains(selected),
+                        "selected branch no longer exists"
+                    );
+                }
+                let mut candidate = next.clone();
+                candidate.repositories.push(repository);
+                candidate.last_repository_id = id;
+                candidate.validate(&self.root)?;
+                Ok(candidate)
+            })();
+            match candidate {
+                Ok(candidate) => {
+                    next = candidate;
+                    report.added.push(original);
+                }
+                Err(error) if token.is_cancelled() || Cancellation::cancelled_error(&error) => {
+                    report.cancelled = true;
+                    break;
+                }
+                Err(error) => report
+                    .skipped
+                    .push((original, logging::redact(&format!("{error:#}")))),
+            }
+        }
+        if token.is_cancelled() {
+            report.cancelled = true;
+        }
+        if report.cancelled {
+            report.added.clear();
+        } else if !report.added.is_empty()
+            && let Err(error) = self.persist_registration(next, token)
+        {
+            if token.is_cancelled() || Cancellation::cancelled_error(&error) {
+                report.cancelled = true;
+                report.added.clear();
+            } else {
+                return Err(error);
+            }
+        }
+        Ok(report)
+    }
+
     fn start_update(&self, action: UpdateAction, attempt: Attempt) -> Result<()> {
         let automatic = attempt.is_automatic();
         if self
@@ -289,18 +426,7 @@ impl Worker {
                         Ok(version) => UpdateResult::Restarting(version),
                         Err(error) => UpdateResult::Failed(format!("{error:#}")),
                     },
-                    UpdateAction::Check => match updates::check() {
-                        Ok(updates::Status::Available {
-                            version,
-                            release_notes,
-                        }) => UpdateResult::Available {
-                            version,
-                            release_notes,
-                        },
-                        Ok(updates::Status::Current) => UpdateResult::Current,
-                        Ok(updates::Status::Unmanaged) => UpdateResult::Unmanaged,
-                        Err(error) => UpdateResult::Failed(format!("{error:#}")),
-                    },
+                    UpdateAction::Check => check_update(updates::check),
                 };
                 active.store(false, Ordering::Release);
                 let _ = events.send(Event::Update { automatic, result });
@@ -442,5 +568,25 @@ impl Worker {
             }
             self.emit(Event::HistorySnapshot(self.history.records().to_vec()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_check_reports_dns_failure_without_retrying() {
+        let calls = std::cell::Cell::new(0);
+        let result = check_update(|| {
+            calls.set(calls.get() + 1);
+            Err(anyhow::anyhow!("DNS resolution failed")).context("checking GitHub Releases")
+        });
+        assert_eq!(calls.get(), 1);
+        assert!(matches!(
+            result,
+            UpdateResult::Failed(message)
+                if message.contains("checking GitHub Releases") && message.contains("DNS resolution failed")
+        ));
     }
 }

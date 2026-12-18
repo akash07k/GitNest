@@ -8,8 +8,10 @@
 )]
 
 pub mod config;
+pub mod discovery;
 pub mod git;
 pub mod history;
 pub mod logging;
+pub mod repository_list;
 pub mod runtime;
 pub mod updates;

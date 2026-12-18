@@ -1,11 +1,12 @@
 use super::{
     ABOUT, ADD, Announcer, Application, ArtClient, ArtId, ArtProvider, BTreeMap, BoxSizer, Button,
     CHECK_UPDATES, COPY_DIAGNOSTICS, COPY_PATH, COPY_ROWS, Cell, Choice, Command, Config, Context,
-    EXIT, Frame, HIDE, HISTORY, HWND, Hotkey, LOGS, LaunchMode, ListColumnFormat, ListCtrl,
-    ListCtrlStyle, Menu, MenuBar, OPEN_FOLDER, Orientation, PAUSE, PREFERENCES, PROPERTIES, Panel,
-    PathBuf, PendingExit, PendingSearch, REMOVE, RESTORE, RETRY_SELECTED, Rc, RefCell, Result,
-    Runtime, SYNC_ALL, SYNC_GROUP, SYNC_SELECTED, Size, SizerFlag, StartupPreference, StaticText,
-    TRAY_SUMMARY, TaskBarIcon, TextCtrl, TextCtrlStyle, WxWidget, startup_mode, windows,
+    EXIT, EXPORT_REPOSITORIES, FIND_REPOSITORIES, Frame, HIDE, HISTORY, HWND, Hotkey,
+    IMPORT_REPOSITORIES, LOGS, LaunchMode, ListColumnFormat, ListCtrl, ListCtrlStyle, Menu,
+    MenuBar, OPEN_FOLDER, Orientation, PAUSE, PREFERENCES, PROPERTIES, Panel, PathBuf, PendingExit,
+    PendingSearch, REMOVE, RESTORE, RETRY_SELECTED, Rc, RefCell, Result, Runtime, SYNC_ALL,
+    SYNC_GROUP, SYNC_SELECTED, Size, SizerFlag, StartupPreference, StaticText, TRAY_SUMMARY,
+    TaskBarIcon, TextCtrl, TextCtrlStyle, WxWidget, startup_mode, windows,
 };
 
 fn menu() -> MenuBar {
@@ -16,6 +17,21 @@ fn menu() -> MenuBar {
                     ADD,
                     "&Add Repository...\tCtrl+N",
                     "Add or clone a repository",
+                )
+                .append_item(
+                    FIND_REPOSITORIES,
+                    "&Find Repositories...",
+                    "Find existing repositories in a folder",
+                )
+                .append_item(
+                    IMPORT_REPOSITORIES,
+                    "&Import Repository List...",
+                    "Add repositories from a TOML list",
+                )
+                .append_item(
+                    EXPORT_REPOSITORIES,
+                    "&Export Repository List...",
+                    "Save repository settings as TOML",
                 )
                 .append_item(
                     HIDE,
@@ -301,11 +317,17 @@ impl Application {
             tray_menu: RefCell::new(tray_menu_owner),
             hotkey: RefCell::new(None),
             timer: RefCell::new(None),
+            dialog_timer: RefCell::new(None),
             modal: Cell::new(None),
             pending_save: RefCell::new(None),
             pending_registration: RefCell::new(None),
+            bulk_view: RefCell::new(None),
             pending_branches: RefCell::new(None),
             pending_preview: RefCell::new(None),
+            deferred_dialogs: RefCell::new(Default::default()),
+            dispatching_dialog: Cell::new(false),
+            dialog_timer_failed: Cell::new(false),
+            exit_after_dialog: Cell::new(false),
             last_focus: Cell::new(None),
             updating: Cell::new(false),
             busy: Cell::new(false),
@@ -415,6 +437,9 @@ impl Application {
         if let Some(timer) = self.timer.borrow_mut().take() {
             timer.stop();
         }
+        if let Some(timer) = self.dialog_timer.borrow_mut().take() {
+            timer.stop();
+        }
         if let Some(announcer) = &self.announcer
             && let Err(error) = announcer.close()
         {
@@ -445,6 +470,13 @@ impl Application {
     }
 
     pub(super) fn exit_application(&self) {
+        if self.dispatching_dialog.get() {
+            self.exit_after_dialog.set(true);
+            if let Some(modal) = self.modal.get() {
+                modal.dialog.end_modal(wxdragon::prelude::ID_CANCEL);
+            }
+            return;
+        }
         if !self
             .pending_exit
             .request(self.pending_save.borrow().as_ref())

@@ -198,6 +198,13 @@ duration_ms = 1
     $previewDialog = $previewWindows | Where-Object { $_.title -eq 'Preview synchronization' } |
         Select-Object -First 1
     if (-not $previewDialog) { throw 'The Preview synchronization window was not discoverable.' }
+    Start-Sleep -Seconds 2
+    $logs = Join-Path $appFolder 'logs'
+    if (Test-Path -LiteralPath $logs) {
+        $reentrant = Get-ChildItem -LiteralPath $logs -Filter '*.log' |
+            Select-String -Pattern 'Re-entrant invocation .* skipped'
+        if ($reentrant) { throw "Preview caused skipped callbacks: $reentrant" }
+    }
     $null = Invoke-Ui -Arguments @(
         'ui', 'invoke', 'Cancel sync preview', '--type', 'Button',
         '-w', "$($previewDialog.hwnd)"

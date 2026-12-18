@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fmt::Write as _,
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
@@ -10,14 +10,14 @@ use ::windows::Win32::Foundation::HWND;
 use wxdragon::{
     event::{MenuEvents, WxEvtHandler},
     prelude::{
-        Bitmap, Button, Choice, Dialog, Frame, ListCtrl, Menu, MenuBar, Notebook, TaskBarIcon,
-        TextCtrl, Timer,
+        Bitmap, Button, CheckBox, Choice, Dialog, Frame, ListCtrl, Menu, MenuBar, Notebook,
+        TaskBarIcon, TextCtrl, Timer,
     },
 };
 
 use super::{
     Announcer, BranchPicker, BranchSource, Cancellation, Config, FailureDetail, HistoryRecord,
-    Hotkey, Outcome, Runtime, windows,
+    Hotkey, Outcome, Runtime, RuntimeEvent, windows,
 };
 
 pub(super) const ADD: i32 = 2001;
@@ -41,6 +41,9 @@ pub(super) const RETRY_SELECTED: i32 = 2018;
 pub(super) const TRAY_SUMMARY: i32 = 2019;
 pub(super) const HISTORY: i32 = 2020;
 pub(super) const COPY_DIAGNOSTICS: i32 = 2021;
+pub(super) const FIND_REPOSITORIES: i32 = 2022;
+pub(super) const IMPORT_REPOSITORIES: i32 = 2023;
+pub(super) const EXPORT_REPOSITORIES: i32 = 2024;
 pub(super) const COLUMNS: [&str; 7] = [
     "Repository",
     "Group",
@@ -89,6 +92,17 @@ pub(super) struct PendingRegistration {
     pub(super) operation: Cancellation,
     pub(super) notebook: Notebook,
     pub(super) progress_phase: String,
+}
+
+pub(super) struct BulkView {
+    pub(super) dialog: Dialog,
+    pub(super) list: ListCtrl,
+    pub(super) message: TextCtrl,
+    pub(super) accept: Button,
+    pub(super) cancel: Button,
+    pub(super) automatic: Option<CheckBox>,
+    pub(super) rows: Vec<Option<gitnest::repository_list::RepositoryEntry>>,
+    pub(super) operation: Option<Cancellation>,
 }
 
 pub(super) struct PendingBranches {
@@ -294,11 +308,17 @@ pub(crate) struct Application {
     pub(super) tray_menu: RefCell<Option<Menu>>,
     pub(super) hotkey: RefCell<Option<Hotkey>>,
     pub(super) timer: RefCell<Option<Timer<Frame>>>,
+    pub(super) dialog_timer: RefCell<Option<Timer<Frame>>>,
     pub(super) modal: Cell<Option<Modal>>,
     pub(super) pending_save: RefCell<Option<SaveKind>>,
     pub(super) pending_registration: RefCell<Option<PendingRegistration>>,
+    pub(super) bulk_view: RefCell<Option<BulkView>>,
     pub(super) pending_branches: RefCell<Option<PendingBranches>>,
     pub(super) pending_preview: RefCell<Option<PendingPreview>>,
+    pub(super) deferred_dialogs: RefCell<VecDeque<RuntimeEvent>>,
+    pub(super) dispatching_dialog: Cell<bool>,
+    pub(super) dialog_timer_failed: Cell<bool>,
+    pub(super) exit_after_dialog: Cell<bool>,
     pub(super) last_focus: Cell<Option<HWND>>,
     pub(super) updating: Cell<bool>,
     pub(super) busy: Cell<bool>,

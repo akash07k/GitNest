@@ -67,6 +67,8 @@ committing, branching, and authentication to installed Git.
   and bounded credential-redacted diagnostics.
 - **Repository management** with search, status filters, per-repository details,
   copy-to-clipboard actions, and Explorer shortcuts.
+- **Bulk onboarding** by discovering local repositories or importing a portable
+  TOML repository list.
 - **Native accessibility** with Windows controls, keyboard navigation, and UI
   Automation notifications.
 - **Tray operation** with total/syncing/queued/attention summaries, global
@@ -123,7 +125,10 @@ Choose **File > Add Repository**:
 - **Existing Folder** registers a local Git repository with a supported GitHub
   remote.
 - **Clone from GitHub** clones `https://github.com/OWNER/REPOSITORY` or a
-  `git@github.com:OWNER/REPOSITORY` SSH URL.
+  `git@github.com:OWNER/REPOSITORY` SSH URL. Choose a parent folder and review
+  the suggested, editable repository folder name and full destination. An
+  existing destination must be empty; partial clone files are kept on failure
+  or cancellation.
 
 GitHub Enterprise is not currently supported. Authentication uses the
 credential helper and SSH configuration already installed with Git.
@@ -132,6 +137,24 @@ The branch picker defaults to **Current branch**. Selecting a different local
 branch does not switch the worktree: GitNest skips that repository until the
 selected branch is checked out. During cloning, **Load branches** queries the
 remote and can select a non-default branch.
+
+### Add several existing repositories
+
+Choose **File > Find Repositories**, select a parent folder, and select the
+repositories to add. The search includes nested folders and linked worktrees,
+stops at repository roots, and skips directory links and junctions. Unsupported
+or already registered repositories are shown but cannot be added. Automatic
+synchronization is off by default for this action. The result reports the
+number added and individual failures.
+
+Use **File > Export Repository List** to save repository paths and
+per-repository settings to a separate TOML file. **File > Import Repository
+List** lets you select entries to merge; existing registrations are left
+unchanged. Import requires the saved paths to exist on this computer and does
+not clone or relocate repositories. Imported automatic-sync settings are
+restored, so enabled entries can later pull or push according to the receiving
+installation's global settings. The list excludes credentials, remote URLs,
+global settings, and internal repository IDs.
 
 ### Synchronize safely
 
