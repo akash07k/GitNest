@@ -40,15 +40,19 @@ fn bulk_registration_commits_valid_entries_and_reports_duplicates_and_failures()
     let invalid = root.path().join("missing");
     let config = Config::load(root.path())?;
     let (mut worker, events) = worker(root.path().to_path_buf(), config)?;
-    let mut enabled = RepositoryEntry::discovered(second.clone(), true);
+    let mut enabled = RepositoryEntry::discovered(second.clone());
+    enabled.automatic = true;
     enabled.push = false;
     enabled.interval_minutes = Some(30);
     let operation = Cancellation::new();
     worker.handle(Command::AddRepositories {
         repositories: vec![
-            RepositoryEntry::discovered(first.clone(), false),
-            RepositoryEntry::discovered(first.clone(), true),
-            RepositoryEntry::discovered(invalid.clone(), false),
+            RepositoryEntry::discovered(first.clone()),
+            RepositoryEntry {
+                automatic: true,
+                ..RepositoryEntry::discovered(first.clone())
+            },
+            RepositoryEntry::discovered(invalid.clone()),
             enabled,
         ],
         cancellation: operation.clone(),
@@ -89,7 +93,7 @@ fn bulk_registration_cancellation_and_save_failure_do_not_change_config() -> Res
     let operation = Cancellation::new();
     assert!(operation.cancel());
     worker.handle(Command::AddRepositories {
-        repositories: vec![RepositoryEntry::discovered(path.clone(), false)],
+        repositories: vec![RepositoryEntry::discovered(path.clone())],
         cancellation: operation.clone(),
     })?;
     assert!(events.try_iter().any(|event| matches!(
@@ -105,7 +109,7 @@ fn bulk_registration_cancellation_and_save_failure_do_not_change_config() -> Res
     std::fs::set_permissions(&config_path, readonly)?;
     let operation = Cancellation::new();
     let result = worker.handle(Command::AddRepositories {
-        repositories: vec![RepositoryEntry::discovered(path, false)],
+        repositories: vec![RepositoryEntry::discovered(path)],
         cancellation: operation.clone(),
     });
     std::fs::set_permissions(&config_path, original_permissions)?;
@@ -115,7 +119,7 @@ fn bulk_registration_cancellation_and_save_failure_do_not_change_config() -> Res
         Event::BulkRegistrationFinished { operation: finished, result: Err(_) }
             if finished == operation
     )));
-    assert!(worker.config.repositories.is_empty());
+    assert_eq!(worker.config.repositories.len(), 0);
     assert_eq!(std::fs::read(config_path)?, before);
     Ok(())
 }

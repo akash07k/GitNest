@@ -47,7 +47,7 @@ impl From<&Repository> for RepositoryEntry {
 
 impl RepositoryEntry {
     #[must_use]
-    pub fn discovered(path: PathBuf, automatic: bool) -> Self {
+    pub fn discovered(path: PathBuf) -> Self {
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
@@ -56,7 +56,7 @@ impl RepositoryEntry {
         Self {
             name,
             path,
-            automatic,
+            automatic: false,
             interval_minutes: None,
             push: true,
             sync_mode: None,
@@ -107,7 +107,7 @@ impl RepositoryList {
         }
     }
 
-    /// Reads a bounded, versioned list without changing GitNest or repository files.
+    /// Reads a bounded, versioned list without changing `GitNest` or repository files.
     ///
     /// # Errors
     /// Reports invalid, unsupported, oversized, or unreadable lists.
@@ -136,7 +136,7 @@ impl RepositoryList {
         Ok(list)
     }
 
-    /// Atomically writes the list without replacing GitNest's own configuration or history.
+    /// Atomically writes the list without replacing `GitNest`'s own configuration or history.
     ///
     /// # Errors
     /// Reports invalid destinations or file I/O failures.
@@ -174,7 +174,8 @@ mod tests {
     #[test]
     fn list_round_trips_settings_and_protects_application_files() -> Result<()> {
         let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let mut entry = RepositoryEntry::discovered(root.path().join("repo"), true);
+        let mut entry = RepositoryEntry::discovered(root.path().join("repo"));
+        entry.automatic = true;
         entry.name = "Example".into();
         entry.push = false;
         entry.interval_minutes = Some(30);

@@ -113,16 +113,18 @@ native UI Automation remain available:
 ```powershell
 $listener = Get-ChildItem .\target\debug\build\gitnest\*\out\uia_notifications-*.exe |
     Select-Object -First 1 -ExpandProperty FullName
+.\tests\native_ui.ps1 -Listener $listener
 .\tests\accessibility_ui.ps1 -Listener $listener -WithRepository
 .\tests\branch_uia.ps1 -Listener $listener
 .\tests\instance_replace.ps1
 ```
 
+Pass `-Listener` to `native_ui.ps1` to include bulk UIA notification checks.
 `accessibility_ui.ps1` verifies foreground UIA delivery/suppression, clipboard
 paths, 0.2 notification/window persistence, modal protection, and exit focus.
 `branch_uia.ps1` verifies branch loading, History, group sync, preview, retry,
-queued sync, and manual update outcomes with the real UIA event source. Run each
-script serially because both reserve native controls and a global test hotkey.
+queued sync, and manual update outcomes with the real UIA event source. Run desktop
+scripts serially because they reserve native controls and a global test hotkey.
 
 These tests require an interactive Windows session. They create isolated
 configuration roots and use a reserved hotkey, but should still not run while

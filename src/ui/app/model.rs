@@ -103,6 +103,41 @@ pub(super) struct BulkView {
     pub(super) automatic: Option<CheckBox>,
     pub(super) rows: Vec<Option<gitnest::repository_list::RepositoryEntry>>,
     pub(super) operation: Option<Cancellation>,
+    pub(super) status: BulkStatus,
+}
+
+impl BulkView {
+    pub(super) fn set_status(&mut self, message: &str) {
+        message.clone_into(&mut self.status.message);
+        self.message.change_value(&self.status.text());
+    }
+
+    pub(super) fn add_background_error(&mut self, message: &str) {
+        self.status.add_error(message);
+        self.message.change_value(&self.status.text());
+    }
+}
+
+pub(super) struct BulkStatus {
+    message: String,
+    errors: String,
+}
+
+impl BulkStatus {
+    pub(super) fn new(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            errors: String::new(),
+        }
+    }
+
+    fn add_error(&mut self, message: &str) {
+        write!(self.errors, "\r\nError: {message}").expect("writing to a String cannot fail");
+    }
+
+    fn text(&self) -> String {
+        format!("{}{}", self.message, self.errors)
+    }
 }
 
 pub(super) struct PendingBranches {
@@ -342,7 +377,20 @@ pub(crate) enum LaunchMode {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingExit, SaveKind};
+    use super::{BulkStatus, PendingExit, SaveKind};
+
+    #[test]
+    fn bulk_status_keeps_background_errors_after_progress_and_completion() {
+        let mut status = BulkStatus::new("Searching...");
+        status.add_error("History could not be saved.");
+        status.message = "Searching another folder...".into();
+        status.add_error("Another operation failed.");
+        status.message = "Search complete.".into();
+        assert_eq!(
+            status.text(),
+            "Search complete.\r\nError: History could not be saved.\r\nError: Another operation failed."
+        );
+    }
 
     #[test]
     fn pending_exit_waits_for_configuration_transaction() {

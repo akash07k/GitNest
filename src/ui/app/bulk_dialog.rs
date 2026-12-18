@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{fmt::Write as _, path::PathBuf, rc::Rc};
 
 use gitnest::{
     discovery::{CandidateStatus, ScanReport},
@@ -14,7 +14,52 @@ use wxdragon::{
     },
 };
 
-use super::{Application, BulkView, Cancellation, Command, Modal, Priority};
+use super::{Application, BulkView, Cancellation, Command, Modal, Priority, model::BulkStatus};
+
+fn discovery_messages(report: &ScanReport) -> (String, String) {
+    let mut summary = if report.cancelled {
+        "Search cancelled.".to_owned()
+    } else {
+        "Search complete. Select repositories to add.".to_owned()
+    };
+    if !report.issues.is_empty() {
+        write!(
+            summary,
+            " {} search issues; see status for details.",
+            report.issues.len()
+        )
+        .expect("writing to a String cannot fail");
+    }
+    let mut message = summary.clone();
+    for issue in &report.issues {
+        write!(message, "\r\n{issue}").expect("writing to a String cannot fail");
+    }
+    (message, summary)
+}
+
+fn bulk_messages(report: &BulkReport) -> (String, String) {
+    let mut summary = format!(
+        "Added {} repositories; {} skipped or failed.",
+        report.added.len(),
+        report.skipped.len()
+    );
+    if report.cancelled {
+        summary.push_str(" Cancelled before saving; no repositories were added.");
+    }
+    if !report.skipped.is_empty() {
+        summary.push_str(" See status for details.");
+    }
+    let mut message = summary.clone();
+    for (path, reason) in &report.skipped {
+        write!(
+            message,
+            "\r\n{}: {reason}",
+            super::super::display_path(path)
+        )
+        .expect("writing to a String cannot fail");
+    }
+    (message, summary)
+}
 
 impl Application {
     pub(super) fn find_repositories(self: &Rc<Self>) {
@@ -95,7 +140,7 @@ impl Application {
             .enumerate()
         {
             list.insert_column(
-                index as i64,
+                i64::try_from(index).expect("column index fits in i64"),
                 name,
                 ListColumnFormat::Left,
                 dialog.from_dip_int(width),
@@ -127,11 +172,12 @@ impl Application {
             .with_size(Size::new(-1, 100))
             .build();
         message.set_accessibility_label("Repository discovery and import status");
-        message.change_value(if importing {
+        let initial_status = if importing {
             "Select repositories to import. Saved automatic-sync settings will be restored; enabled repositories can later synchronize or push."
         } else {
             "Searching for repositories..."
-        });
+        };
+        message.change_value(initial_status);
         layout.add(&message, 0, SizerFlag::Expand | SizerFlag::All, 8);
         // Standard dialog IDs would close the window before asynchronous work finishes.
         let footer = BoxSizer::builder(Orientation::Horizontal).build();
@@ -153,6 +199,7 @@ impl Application {
             automatic,
             rows: Vec::new(),
             operation: operation.clone(),
+            status: BulkStatus::new(initial_status),
         });
         self.modal.set(Some(Modal {
             dialog,
@@ -168,7 +215,7 @@ impl Application {
                 for (index, entry) in view.rows.iter().enumerate() {
                     if entry.is_some() {
                         view.list.set_item_state(
-                            index as i64,
+                            i64::try_from(index).expect("list index fits in i64"),
                             ListItemState::Selected,
                             ListItemState::Selected,
                         );
@@ -225,10 +272,15 @@ impl Application {
             drop(registered);
             self.set_bulk_rows(rows);
         }
-        if let (Some(root), Some(cancellation)) = (root, operation)
-            && let Err(error) = self.send_result(Command::Discover { root, cancellation })
-        {
-            self.bulk_error(&format!("{error:#}"));
+        if let (Some(root), Some(cancellation)) = (root, operation) {
+            self.announce(
+                "Searching for repositories...",
+                "gitnest.discovery",
+                Priority::Ordered,
+            );
+            if let Err(error) = self.send_result(Command::Discover { root, cancellation }) {
+                self.bulk_error(&format!("{error:#}"));
+            }
         }
         dialog.set_sizer(layout, true);
         dialog.centre();
@@ -249,7 +301,7 @@ impl Application {
         view.list.delete_all_items();
         view.rows.clear();
         for (index, (entry, status, available)) in rows.into_iter().enumerate() {
-            let row = index as i64;
+            let row = i64::try_from(index).expect("list index fits in i64");
             view.list.insert_item(row, &entry.name, None);
             view.list
                 .set_item_text_by_column(row, 1, &super::super::display_path(&entry.path));
@@ -284,17 +336,22 @@ impl Application {
                 );
             }
             if entries.is_empty() {
-                view.message
-                    .change_value("Select at least one available repository.");
+                let message = "Select at least one available repository.";
+                view.set_status(message);
+                self.announce(message, "gitnest.bulk", Priority::Important);
                 return;
             }
             let operation = Cancellation::new();
             view.operation = Some(operation.clone());
             view.accept.enable(false);
-            view.message
-                .change_value("Validating selected repositories...");
+            view.set_status("Validating selected repositories...");
             (entries, operation)
         };
+        self.announce(
+            "Validating selected repositories...",
+            "gitnest.bulk",
+            Priority::Ordered,
+        );
         if let Err(error) = self.send_result(Command::AddRepositories {
             repositories: entries,
             cancellation: operation,
@@ -304,7 +361,7 @@ impl Application {
     }
 
     fn cancel_bulk(&self) {
-        if let Some(view) = self.bulk_view.borrow().as_ref() {
+        if let Some(view) = self.bulk_view.borrow_mut().as_mut() {
             if let Some(operation) = &view.operation {
                 let message = if operation.cancel() {
                     "Cancelling... waiting for the operation to stop."
@@ -312,7 +369,8 @@ impl Application {
                     "The registration is being saved; waiting for the result."
                 };
                 view.cancel.enable(false);
-                view.message.change_value(message);
+                view.set_status(message);
+                self.announce(message, "gitnest.bulk", Priority::Ordered);
             } else {
                 view.dialog.end_modal(ID_CANCEL);
             }
@@ -323,19 +381,18 @@ impl Application {
         if let Some(view) = self.bulk_view.borrow_mut().as_mut() {
             view.operation = None;
             view.cancel.enable(true);
-            view.accept.enable(false);
-            view.message.change_value(message);
+            view.accept.enable(view.rows.iter().any(Option::is_some));
+            view.set_status(message);
         }
         log::error!("{message}");
         self.announce(message, "gitnest.bulk", Priority::Important);
     }
 
     pub(super) fn discovery_progress(&self, operation: &Cancellation, path: &std::path::Path) {
-        if let Some(view) = self.bulk_view.borrow().as_ref()
+        if let Some(view) = self.bulk_view.borrow_mut().as_mut()
             && view.operation.as_ref() == Some(operation)
         {
-            view.message
-                .change_value(&format!("Searching: {}", super::super::display_path(path)));
+            view.set_status(&format!("Searching: {}", super::super::display_path(path)));
         }
     }
 
@@ -359,6 +416,7 @@ impl Application {
                 return;
             }
         };
+        let (message, summary) = discovery_messages(&report);
         let rows = report
             .repositories
             .into_iter()
@@ -369,7 +427,7 @@ impl Application {
                     CandidateStatus::Unsupported(reason) => (reason, false),
                 };
                 (
-                    RepositoryEntry::discovered(candidate.path, false),
+                    RepositoryEntry::discovered(candidate.path),
                     status,
                     available,
                 )
@@ -380,17 +438,9 @@ impl Application {
             view.operation = None;
             view.cancel.enable(true);
             view.accept.enable(true);
-            let mut message = if report.cancelled {
-                "Search cancelled.".to_owned()
-            } else {
-                "Search complete. Select repositories to add.".to_owned()
-            };
-            if !report.issues.is_empty() {
-                message.push_str(&format!("\r\n{}", report.issues.join("\r\n")));
-            }
-            view.message.change_value(&message);
-            self.announce(&message, "gitnest.discovery", Priority::Ordered);
+            view.set_status(&message);
         }
+        self.announce(&summary, "gitnest.discovery", Priority::Ordered);
     }
 
     pub(super) fn bulk_finished(
@@ -413,27 +463,55 @@ impl Application {
                 return;
             }
         };
-        let mut message = format!(
-            "Added {} repositories; {} skipped or failed.",
-            report.added.len(),
-            report.skipped.len()
-        );
-        if report.cancelled {
-            message.push_str(" Cancelled before saving; no repositories were added.");
-        }
-        for (path, reason) in report.skipped {
-            message.push_str(&format!(
-                "\r\n{}: {reason}",
-                super::super::display_path(&path)
-            ));
-        }
+        let (message, summary) = bulk_messages(&report);
         if let Some(view) = self.bulk_view.borrow_mut().as_mut() {
             view.operation = None;
             view.accept.enable(false);
             view.cancel.set_label("&Close");
             view.cancel.enable(true);
-            view.message.change_value(&message);
+            view.set_status(&message);
         }
-        self.announce(&message, "gitnest.bulk", Priority::Ordered);
+        self.announce(&summary, "gitnest.bulk", Priority::Ordered);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_announcement_summarizes_issues_without_paths() {
+        let report = ScanReport {
+            issues: vec![
+                "folder one: inaccessible".into(),
+                "folder two: inaccessible".into(),
+            ],
+            cancelled: true,
+            ..ScanReport::default()
+        };
+        let (status, announcement) = discovery_messages(&report);
+        assert!(announcement.contains("Search cancelled."));
+        assert!(announcement.contains("2 search issues"));
+        assert!(!announcement.contains("folder one"));
+        assert!(status.contains("folder one: inaccessible"));
+        assert!(status.contains("folder two: inaccessible"));
+    }
+
+    #[test]
+    fn bulk_announcement_summarizes_skipped_entries_without_paths() {
+        let report = BulkReport {
+            skipped: vec![
+                (PathBuf::from("first"), "inaccessible".into()),
+                (PathBuf::from("second"), "not a repository".into()),
+            ],
+            cancelled: true,
+            ..BulkReport::default()
+        };
+        let (status, announcement) = bulk_messages(&report);
+        assert!(announcement.contains("0 repositories; 2 skipped or failed."));
+        assert!(announcement.contains("Cancelled before saving"));
+        assert!(!announcement.contains("first"));
+        assert!(status.contains("first: inaccessible"));
+        assert!(status.contains("second: not a repository"));
     }
 }

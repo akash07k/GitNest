@@ -1,10 +1,12 @@
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\target\debug\gitnest.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot '..\target\debug\gitnest.exe'),
+    [string]$Listener = ''
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'desktop_audio.ps1')
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
+if ($Listener) { $Listener = (Resolve-Path -LiteralPath $Listener).Path }
 $null = Get-Command winapp -ErrorAction Stop
 $work = Join-Path ([IO.Path]::GetTempPath()) ('gitnest-ui-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
@@ -18,6 +20,7 @@ hotkey = "Ctrl+Alt+Shift+F24"
 '@ | Set-Content -LiteralPath (Join-Path $work 'config.toml') -Encoding utf8
 $env:WINAPP_UI_WORKFLOW_ID = 'gitnest-ui-' + [guid]::NewGuid().ToString('N')
 $process = $null
+$listenerProcess = $null
 $failed = $true
 
 function Invoke-Ui {
@@ -45,6 +48,36 @@ function Assert-Element {
         '-a', "$($process.Id)"))
     if ($result.matchCount -ne 1) {
         throw "Expected one accessible $Type named '$Name'; found $($result.matchCount)."
+    }
+}
+
+function Start-NotificationListener {
+    param([string]$Activity, [string]$Text)
+    if (-not $Listener) { return }
+    $process.Refresh()
+    $env:GITNEST_UIA_TEST_HWND = "$($process.MainWindowHandle.ToInt64())"
+    $env:GITNEST_UIA_TEST_ACTIVITY = $Activity
+    $env:GITNEST_UIA_TEST_TEXT = $Text
+    $env:GITNEST_UIA_TEST_TIMEOUT_SECONDS = '20'
+    $script:listenerOutput = Join-Path $work 'notification-out.txt'
+    $script:listenerError = Join-Path $work 'notification-err.txt'
+    $script:listenerProcess = Start-Process -FilePath $Listener -ArgumentList '--ignored', '--nocapture' `
+        -PassThru -NoNewWindow -RedirectStandardOutput $listenerOutput `
+        -RedirectStandardError $listenerError
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($listenerProcess.HasExited) { throw 'The UIA listener exited before subscribing.' }
+        if ((Test-Path -LiteralPath $listenerOutput) -and
+            ((Get-Content -LiteralPath $listenerOutput -Raw) -match 'GITNEST_UIA_READY')) { return }
+        Start-Sleep -Milliseconds 100
+    } while ($wait.ElapsedMilliseconds -lt 10000)
+    throw 'The UIA listener did not become ready.'
+}
+
+function Assert-Notification {
+    if (-not $Listener) { return }
+    if (-not $listenerProcess.WaitForExit(25000) -or $listenerProcess.ExitCode -ne 0) {
+        throw "Expected UIA notification was not delivered:`n$(Get-Content -LiteralPath $listenerOutput -Raw)`n$(Get-Content -LiteralPath $listenerError -Raw)"
     }
 }
 
@@ -188,10 +221,48 @@ inherit_sync_window = true
     $selected = Invoke-Ui -Arguments @('ui', 'get-property', 'Import fixture', '--type', 'ListItem',
         '--property', 'IsSelected', '-a', "$($process.Id)")
     if ($selected.properties.IsSelected -ne 'False') { throw 'Clear selection did not clear the entry.' }
-    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Select all available',
-        '--type', 'Button', '-a', "$($process.Id)")
+    Start-NotificationListener 'gitnest.bulk' 'Select at least one available repository.'
     $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Add selected',
         '--type', 'Button', '-a', "$($process.Id)")
+    Assert-Notification
+    $status = Invoke-Ui -Arguments @('ui', 'get-value', 'Repository discovery and import status',
+        '--type', 'Document', '-a', "$($process.Id)")
+    if (-not $status.text.Contains('Select at least one available repository.')) {
+        throw 'Empty selection did not show a validation message.'
+    }
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Select all available',
+        '--type', 'Button', '-a', "$($process.Id)")
+    $config = Join-Path $work 'config.toml'
+    $attributes = [IO.File]::GetAttributes($config)
+    try {
+        [IO.File]::SetAttributes($config, $attributes -bor [IO.FileAttributes]::ReadOnly)
+        Start-NotificationListener 'gitnest.bulk' 'Validating selected repositories...'
+        $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Add selected',
+            '--type', 'Button', '-a', "$($process.Id)")
+        Assert-Notification
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 200
+            $status = Invoke-Ui -Arguments @('ui', 'get-value', 'Repository discovery and import status',
+                '--type', 'Document', '-a', "$($process.Id)")
+        } while (-not $status.text.Contains('atomically replacing') -and $wait.ElapsedMilliseconds -lt 10000)
+        if (-not $status.text.Contains('atomically replacing')) {
+            throw "Import did not report the save failure: $($status.text)"
+        }
+    }
+    finally {
+        [IO.File]::SetAttributes($config, $attributes)
+    }
+    $accept = Invoke-Ui -Arguments @('ui', 'get-property', 'Add selected', '--type', 'Button',
+        '--property', 'IsEnabled', '-a', "$($process.Id)")
+    if ($accept.properties.IsEnabled -ne 'True') { throw 'Save failure did not enable retry.' }
+    $selected = Invoke-Ui -Arguments @('ui', 'get-property', 'Import fixture', '--type', 'ListItem',
+        '--property', 'IsSelected', '-a', "$($process.Id)")
+    if ($selected.properties.IsSelected -ne 'True') { throw 'Save failure lost the selection.' }
+    Start-NotificationListener 'gitnest.bulk' 'Added 1 repositories; 0 skipped or failed.'
+    $null = Invoke-Ui -Arguments @('ui', 'invoke', 'Add selected',
+        '--type', 'Button', '-a', "$($process.Id)")
+    Assert-Notification
     $wait = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 200
@@ -227,7 +298,13 @@ inherit_sync_window = true
     if (-not $picker) { throw 'The repository discovery folder picker was not discoverable.' }
     $null = Invoke-Ui -Arguments @('ui', 'set-value', '1152', $scanRoot,
         '--type', 'Edit', '-w', "$($picker.hwnd)")
+    Start-NotificationListener 'gitnest.discovery' 'Search complete. Select repositories to add.'
     $null = Invoke-Ui -Arguments @('ui', 'invoke', '1', '--type', 'Button', '-w', "$($picker.hwnd)")
+    Assert-Notification
+    if ($Listener -and -not ((Get-Content -LiteralPath $listenerOutput -Raw) -match
+        'UIA gitnest\.discovery: Searching for repositories')) {
+        throw 'Discovery did not announce its start.'
+    }
     $null = Invoke-Ui -Arguments @('ui', 'wait-for', 'discovered-repository', '--type', 'ListItem',
         '-a', "$($process.Id)", '--timeout', '10000')
     $closeButton = Invoke-Ui -Arguments @('ui', 'search', 'Cancel', '--type', 'Button',
@@ -304,6 +381,7 @@ inherit_sync_window = true
 }
 finally {
     & winapp ui yield | Out-Null
+    if ($listenerProcess -and -not $listenerProcess.HasExited) { Stop-Process -Id $listenerProcess.Id }
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id }
     if ($failed) {
         $stderr = Join-Path $work 'stderr.txt'

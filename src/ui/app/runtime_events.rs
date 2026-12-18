@@ -23,22 +23,6 @@ impl Application {
         self.display_error(message);
     }
 
-    pub(super) fn display_error(&self, message: &str) {
-        self.announce(message, "gitnest.error", Priority::Important);
-        if let Some(modal) = self.modal.get() {
-            modal.message.change_value(message);
-            if !self.dispatching_dialog.get()
-                && self.pending_save.borrow().is_none()
-                && self.pending_registration.borrow().is_none()
-            {
-                modal.accept.enable(true);
-                modal.cancel.enable(true);
-            }
-        } else {
-            dialogs::error(&self.frame, message);
-        }
-    }
-
     pub(super) fn poll(self: &Rc<Self>) {
         if self.closing.get() {
             return;
