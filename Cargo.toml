@@ -54,6 +54,9 @@ winres = "0.1"
 [lints]
 # This package does not inherit workspace lint settings.
 
+[workspace]
+exclude = ["tools/line-limit"]
+
 # =============================================================================
 # Rust and Clippy Lints
 # =============================================================================
