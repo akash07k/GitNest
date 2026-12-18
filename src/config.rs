@@ -399,6 +399,10 @@ fn validate_sync_window(window: Option<&SyncWindow>) -> Result<()> {
     Ok(())
 }
 
+/// Parses a 24-hour time as minutes after midnight.
+///
+/// # Errors
+/// Rejects invalid times or values outside 00:00 through 23:59.
 pub fn parse_clock_time(text: &str) -> Result<u16> {
     let (hour, minute) = text.trim().split_once(':').context("time must use HH:MM")?;
     ensure!(hour.len() == 2 && minute.len() == 2, "time must use HH:MM");

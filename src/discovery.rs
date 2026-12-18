@@ -270,7 +270,7 @@ mod tests {
             let _ = cancellation.cancel();
         })?;
         assert!(report.cancelled);
-        assert!(report.repositories.is_empty());
+        assert_eq!(report.repositories, []);
         Ok(())
     }
 }

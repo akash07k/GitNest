@@ -59,8 +59,7 @@ fn show_clone_destination(parent: TextCtrl, name: TextCtrl, destination: TextCtr
         String::new()
     } else {
         clone_target(Path::new(parent.trim()), &name.get_value())
-            .map(|path| super::super::display_path(&path))
-            .unwrap_or_default()
+            .map_or_else(|_| String::new(), |path| super::super::display_path(&path))
     };
     destination.change_value(&value);
 }

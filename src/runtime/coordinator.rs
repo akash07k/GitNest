@@ -15,6 +15,12 @@ pub(super) enum Request {
     Shutdown,
 }
 
+#[derive(Clone, Copy)]
+enum DiscoveryReap {
+    Finished,
+    All,
+}
+
 pub(super) struct Worker {
     pub(super) root: PathBuf,
     pub(super) config: Config,
@@ -88,7 +94,7 @@ impl Worker {
         }
         self.reschedule();
         while !self.stopping.load(Ordering::Acquire) {
-            self.reap_discovery(false);
+            self.reap_discovery(DiscoveryReap::Finished);
             self.recheck_clock();
             self.queue_due();
             self.dispatch(&completed_sender);
@@ -164,7 +170,7 @@ impl Worker {
             }
         }
         let _ = self.shutdown.cancel();
-        self.reap_discovery(true);
+        self.reap_discovery(DiscoveryReap::All);
         for (_, cancellation) in self
             .active_cancellations
             .lock()
@@ -182,10 +188,10 @@ impl Worker {
         self.drain_completions(&completed);
     }
 
-    fn reap_discovery(&mut self, wait: bool) {
+    fn reap_discovery(&mut self, mode: DiscoveryReap) {
         let mut pending = Vec::new();
         for job in self.discovery_jobs.drain(..) {
-            if wait || job.is_finished() {
+            if matches!(mode, DiscoveryReap::All) || job.is_finished() {
                 if job.join().is_err() {
                     log::error!("repository discovery worker panicked");
                 }

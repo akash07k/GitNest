@@ -51,8 +51,8 @@ fn git_progress_is_allowlisted_and_does_not_include_arbitrary_remote_text() {
 
 #[test]
 fn fragmented_carriage_return_progress_reaches_the_bounded_observer() -> Result<()> {
-    let observed = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&observed);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
     let observer = ProgressObserver::new(move |detail| {
         sink.lock()
             .expect("progress fixture lock poisoned")
@@ -62,7 +62,7 @@ fn fragmented_carriage_return_progress_reaches_the_bounded_observer() -> Result<
         .to_vec();
     drain(std::io::Cursor::new(data), Some(&observer))?;
     assert_eq!(
-        *observed.lock().expect("progress fixture lock poisoned"),
+        *captured.lock().expect("progress fixture lock poisoned"),
         ["Counting objects: 1"],
         "malicious diagnostics and over-throttle fragments must not be exposed"
     );

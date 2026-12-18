@@ -324,7 +324,7 @@ impl Application {
             bulk_view: RefCell::new(None),
             pending_branches: RefCell::new(None),
             pending_preview: RefCell::new(None),
-            deferred_dialogs: RefCell::new(Default::default()),
+            deferred_dialogs: RefCell::new(std::collections::VecDeque::new()),
             dispatching_dialog: Cell::new(false),
             dialog_timer_failed: Cell::new(false),
             exit_after_dialog: Cell::new(false),

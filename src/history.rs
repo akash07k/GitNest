@@ -80,6 +80,10 @@ pub struct HistoryStore {
 }
 
 impl HistoryStore {
+    /// Loads and sanitizes the stored history for the current repositories.
+    ///
+    /// # Errors
+    /// Reports invalid, oversized, unreadable, or unwritable history.
     pub fn load(root: &Path, repositories: &[Repository]) -> Result<Self> {
         let path = root.join("history.toml");
         let text = match fs::metadata(&path) {
@@ -117,6 +121,7 @@ impl HistoryStore {
         Ok(store)
     }
 
+    #[must_use]
     pub fn unavailable() -> Self {
         Self {
             path: None,
@@ -124,10 +129,15 @@ impl HistoryStore {
         }
     }
 
+    #[must_use]
     pub fn records(&self) -> &[HistoryRecord] {
         &self.records
     }
 
+    /// Appends a history record and persists the retained records.
+    ///
+    /// # Errors
+    /// Reports serialization or persistence failures.
     pub fn append(&mut self, record: &HistoryRecord) -> Result<()> {
         self.records.push(record.clone());
         retain_repository(&mut self.records, record.repository_id);
@@ -138,6 +148,10 @@ impl HistoryStore {
         result
     }
 
+    /// Removes records for repositories that are no longer registered.
+    ///
+    /// # Errors
+    /// Reports serialization or persistence failures.
     pub fn retain_repositories(&mut self, repositories: &[Repository]) -> Result<()> {
         retain_repositories(&mut self.records, repositories);
         let result = self.save();

@@ -195,6 +195,12 @@ pub(super) fn label_field(
     field
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepositoryFormKind {
+    Existing,
+    Clone,
+}
+
 impl RepositoryForm {
     pub(super) fn build(
         parent: Panel,
@@ -202,7 +208,7 @@ impl RepositoryForm {
         initial: &RepositoryInput,
         groups: &[String],
     ) -> Self {
-        Self::build_with_path_label(parent, sizer, initial, groups, false)
+        Self::build_with_path_label(parent, sizer, initial, groups, RepositoryFormKind::Existing)
     }
 
     pub(super) fn build_for_clone(
@@ -211,7 +217,7 @@ impl RepositoryForm {
         initial: &RepositoryInput,
         groups: &[String],
     ) -> Self {
-        Self::build_with_path_label(parent, sizer, initial, groups, true)
+        Self::build_with_path_label(parent, sizer, initial, groups, RepositoryFormKind::Clone)
     }
 
     fn build_with_path_label(
@@ -219,15 +225,14 @@ impl RepositoryForm {
         sizer: BoxSizer,
         initial: &RepositoryInput,
         groups: &[String],
-        clone: bool,
+        kind: RepositoryFormKind,
     ) -> Self {
         let path = label_field(
             &parent,
             sizer,
-            if clone {
-                "&Parent folder:"
-            } else {
-                "&Local folder:"
+            match kind {
+                RepositoryFormKind::Existing => "&Local folder:",
+                RepositoryFormKind::Clone => "&Parent folder:",
             },
             &super::display_path(&initial.path),
         );
@@ -262,7 +267,7 @@ impl RepositoryForm {
         name.on_text_changed(move |_| edited.set(true));
         let edited = Rc::clone(&name_edited);
         path.on_text_changed(move |event| {
-            if !clone
+            if kind == RepositoryFormKind::Existing
                 && !edited.get()
                 && let Some(folder) = PathBuf::from(path.get_value().trim()).file_name()
             {
