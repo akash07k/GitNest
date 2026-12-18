@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Added discovery and bulk registration of existing repositories.
+- Added repository list import and export.
+- Clone repositories into a named folder within the selected parent folder.
+- Improved synchronization preview coordination and handling of dialogs and
+  accessibility notifications.
+- Improved update package preparation and compatibility with newer .NET runtimes.
+
 ## 0.3.0
 
 - Added Pull only, Push only, and Two-way synchronization policies.
