@@ -4,6 +4,7 @@ use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
 use velopack::{
     UpdateCheck, UpdateManager,
+    locator::{LocationContext, auto_locate_app_manifest},
     sources::{GithubSource, NoneSource},
 };
 
@@ -115,12 +116,25 @@ pub fn download_and_wait_for_restart() -> Result<String> {
 }
 
 fn manager() -> Result<Option<UpdateManager>> {
+    let locator = match auto_locate_app_manifest(LocationContext::FromCurrentExe) {
+        Ok(locator) => locator,
+        Err(velopack::Error::NotInstalled(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = prepare_packages_directory(&locator.get_packages_dir()) {
+        log::warn!("unable to prepare update packages directory: {error:#}");
+    }
     let source = GithubSource::new(REPOSITORY, None, false);
     match UpdateManager::new(source, None, None) {
         Ok(manager) => Ok(Some(manager)),
         Err(velopack::Error::NotInstalled(_)) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+fn prepare_packages_directory(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)
+        .with_context(|| format!("creating update packages directory {}", path.display()))
 }
 
 #[cfg(test)]
@@ -151,5 +165,19 @@ mod tests {
         assert!(normalized.ends_with("[Release notes truncated]"));
         assert!(normalized.len() < notes.len());
         assert!(normalized.starts_with("éé"));
+    }
+
+    #[test]
+    fn packages_directory_is_prepared_and_errors_are_reported() -> Result<()> {
+        let root = tempfile::tempdir_in(std::env::current_dir()?)?;
+        let packages = root.path().join("packages");
+        prepare_packages_directory(&packages)?;
+        assert!(packages.is_dir());
+        prepare_packages_directory(&packages)?;
+        let file = root.path().join("not-a-directory");
+        std::fs::write(&file, "")?;
+        let error = prepare_packages_directory(&file).expect_err("file is not a directory");
+        assert!(format!("{error:#}").contains("creating update packages directory"));
+        Ok(())
     }
 }
