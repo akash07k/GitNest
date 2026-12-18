@@ -51,6 +51,9 @@ velopack = "1.3.39-g8d2844f"
 embed-manifest = "1.4"
 winres = "0.1"
 
+[lints]
+# This package does not inherit workspace lint settings.
+
 # =============================================================================
 # Rust and Clippy Lints
 # =============================================================================
