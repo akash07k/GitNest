@@ -8,6 +8,9 @@
 - Improved synchronization preview coordination and handling of dialogs and
   accessibility notifications.
 - Improved update package preparation and compatibility with newer .NET runtimes.
+- Show an update confirmation in the foreground and an informational tray
+  notification in the background.
+- Avoid repeating the application name in the tray icon's accessible label.
 
 ## 0.3.0
 

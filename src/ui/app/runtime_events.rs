@@ -23,6 +23,29 @@ impl Application {
         self.display_error(message);
     }
 
+    fn notify_background_update(&self, version: &str) {
+        self.announce(
+            &format!("GitNest {version} is available."),
+            "gitnest.update",
+            Priority::Ordered,
+        );
+        if !self.tray.as_ref().is_some_and(|tray| {
+            tray.show_balloon(
+                "GitNest update available",
+                &format!(
+                    "Open GitNest and select Help > Check for Updates. Version {version} is available."
+                ),
+                10000,
+                // wxDragon forwards this fixed FFI flag into an i32 balloon-icon field.
+                i32::try_from(wxdragon::ffi::WXD_ICON_INFORMATION)
+                    .expect("the wxWidgets information-icon flag fits i32"),
+                None,
+            )
+        }) {
+            log::info!("update available version={version}; tray notification unavailable");
+        }
+    }
+
     pub(super) fn poll(self: &Rc<Self>) {
         if self.closing.get() {
             return;
@@ -475,27 +498,8 @@ impl Application {
                 UpdateResult::Available {
                     version,
                     release_notes: _,
-                } if automatic => {
-                    self.announce(
-                        &format!("GitNest {version} is available."),
-                        "gitnest.update",
-                        Priority::Ordered,
-                    );
-                    if !self.tray.as_ref().is_some_and(|tray| {
-                        tray.show_balloon(
-                            "GitNest update available",
-                            &format!("Version {version} is ready to download."),
-                            10000,
-                            // wxDragon forwards this fixed FFI flag into an i32 balloon-icon field.
-                            i32::try_from(wxdragon::ffi::WXD_ICON_INFORMATION)
-                                .expect("the wxWidgets information-icon flag fits i32"),
-                            None,
-                        )
-                    }) {
-                        log::info!(
-                            "update available version={version}; tray notification unavailable"
-                        );
-                    }
+                } if automatic && !windows::owns_foreground() => {
+                    self.notify_background_update(&version);
                 }
                 UpdateResult::Available {
                     version,

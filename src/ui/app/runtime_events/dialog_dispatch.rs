@@ -1,12 +1,21 @@
+use std::collections::VecDeque;
+
 use wxdragon::prelude::WxWidget;
 
-use super::{Application, DialogState, Priority, RuntimeEvent, UpdateResult, dialogs};
+use super::{
+    Application, DialogState, ForegroundState, Priority, RuntimeEvent, UpdateResult, dialogs,
+    windows,
+};
 
-fn opens_dialog(event: &RuntimeEvent, dialog: DialogState) -> bool {
+fn requires_deferred_dispatch(event: &RuntimeEvent, dialog: DialogState) -> bool {
     matches!(
         event,
         RuntimeEvent::PreviewReady { .. }
             | RuntimeEvent::PreviewRejected { .. }
+            | RuntimeEvent::Update {
+                automatic: true,
+                result: UpdateResult::Available { .. }
+            }
             | RuntimeEvent::Update {
                 automatic: false,
                 result: UpdateResult::Available { .. }
@@ -16,6 +25,28 @@ fn opens_dialog(event: &RuntimeEvent, dialog: DialogState) -> bool {
                     | UpdateResult::Failed(_)
             }
     ) || (dialog == DialogState::Closed && matches!(event, RuntimeEvent::Error { .. }))
+}
+
+fn take_background_updates(
+    deferred: &mut VecDeque<RuntimeEvent>,
+    foreground: ForegroundState,
+) -> Vec<String> {
+    let mut updates = Vec::new();
+    if foreground == ForegroundState::Background {
+        deferred.retain(|event| {
+            if let RuntimeEvent::Update {
+                automatic: true,
+                result: UpdateResult::Available { version, .. },
+            } = event
+            {
+                updates.push(version.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    updates
 }
 
 impl Application {
@@ -51,11 +82,20 @@ impl Application {
             } else {
                 DialogState::Closed
             };
-            if opens_dialog(&event, dialog) {
+            if requires_deferred_dispatch(&event, dialog) {
                 self.deferred_dialogs.borrow_mut().push_back(event);
             } else {
                 self.handle_event(event);
             }
+        }
+        let foreground = if windows::owns_foreground() {
+            ForegroundState::Foreground
+        } else {
+            ForegroundState::Background
+        };
+        let updates = take_background_updates(&mut self.deferred_dialogs.borrow_mut(), foreground);
+        for version in updates {
+            self.notify_background_update(&version);
         }
         if !self.deferred_dialogs.borrow().is_empty()
             && !self.has_open_dialog()
@@ -80,16 +120,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_update_availability_is_deferred_until_dialog_dispatch() {
+        let event = RuntimeEvent::Update {
+            automatic: true,
+            result: UpdateResult::Available {
+                version: "1.2.3".into(),
+                release_notes: "Notes".into(),
+            },
+        };
+        assert!(requires_deferred_dispatch(&event, DialogState::Open));
+        assert!(requires_deferred_dispatch(&event, DialogState::Closed));
+    }
+
+    #[test]
+    fn background_updates_do_not_wait_for_dialogs_or_disturb_other_events() {
+        let available = |automatic, version: &str| RuntimeEvent::Update {
+            automatic,
+            result: UpdateResult::Available {
+                version: version.into(),
+                release_notes: "Notes".into(),
+            },
+        };
+        let mut deferred = VecDeque::from([
+            available(true, "1.2.3"),
+            available(false, "2.0.0"),
+            available(true, "1.2.4"),
+            RuntimeEvent::Update {
+                automatic: true,
+                result: UpdateResult::Current,
+            },
+        ]);
+
+        assert!(take_background_updates(&mut deferred, ForegroundState::Foreground).is_empty());
+        assert_eq!(deferred.len(), 4);
+        assert_eq!(
+            take_background_updates(&mut deferred, ForegroundState::Background),
+            ["1.2.3", "1.2.4"]
+        );
+        assert!(take_background_updates(&mut deferred, ForegroundState::Background).is_empty());
+        assert!(matches!(
+            deferred.pop_front(),
+            Some(RuntimeEvent::Update {
+                automatic: false,
+                result: UpdateResult::Available { .. }
+            })
+        ));
+        assert!(matches!(
+            deferred.pop_front(),
+            Some(RuntimeEvent::Update {
+                automatic: true,
+                result: UpdateResult::Current
+            })
+        ));
+        assert!(deferred.is_empty());
+    }
+
+    #[test]
     fn manual_update_failures_are_deferred_but_automatic_failures_are_not_modal() {
         let failure = UpdateResult::Failed("DNS resolution failed".into());
-        assert!(opens_dialog(
+        assert!(requires_deferred_dispatch(
             &RuntimeEvent::Update {
                 automatic: false,
                 result: failure.clone(),
             },
             DialogState::Closed,
         ));
-        assert!(!opens_dialog(
+        assert!(!requires_deferred_dispatch(
             &RuntimeEvent::Update {
                 automatic: true,
                 result: failure,
@@ -100,14 +196,14 @@ mod tests {
 
     #[test]
     fn preview_rejections_are_deferred_when_their_error_would_open_a_dialog() {
-        assert!(opens_dialog(
+        assert!(requires_deferred_dispatch(
             &RuntimeEvent::PreviewRejected {
                 operation: gitnest::git::Cancellation::new(),
                 message: "selected repository disappeared".into(),
             },
             DialogState::Closed,
         ));
-        assert!(opens_dialog(
+        assert!(requires_deferred_dispatch(
             &RuntimeEvent::PreviewRejected {
                 operation: gitnest::git::Cancellation::new(),
                 message: "selected repository disappeared".into(),

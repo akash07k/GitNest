@@ -52,7 +52,7 @@ pub(super) fn tray_summary(
     attention: usize,
 ) -> String {
     format!(
-        "GitNest — {total} {}, {syncing} syncing, {queued} queued, {attention} need attention",
+        "{total} {}, {syncing} syncing, {queued} queued, {attention} need attention",
         if total == 1 {
             "repository"
         } else {
@@ -326,7 +326,11 @@ mod tests {
     fn tray_summary_reports_all_repository_states() {
         assert_eq!(
             tray_summary(1, 0, 1, 0),
-            "GitNest — 1 repository, 0 syncing, 1 queued, 0 need attention"
+            "1 repository, 0 syncing, 1 queued, 0 need attention"
+        );
+        assert_eq!(
+            tray_summary(6, 0, 0, 0),
+            "6 repositories, 0 syncing, 0 queued, 0 need attention"
         );
     }
 

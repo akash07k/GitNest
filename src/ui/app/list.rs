@@ -283,7 +283,7 @@ impl Application {
             .as_ref()
             .and_then(|menu| menu.find_item(TRAY_SUMMARY))
         {
-            item.set_label(&summary);
+            item.set_label(&format!("GitNest: {summary}"));
         }
     }
 

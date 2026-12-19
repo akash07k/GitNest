@@ -250,7 +250,10 @@ submodules.
 
 Both Velopack installer and portable builds can update from GitHub Releases.
 Automatic update checks are enabled by default and can be disabled in
-Preferences. **Help > Check for Updates** always checks manually.
+Preferences. When an update is available, GitNest shows a confirmation dialog
+if it is in the foreground, or an informational Windows notification otherwise.
+To update from the background notification, open GitNest and select
+**Help > Check for Updates**. Downloading and restarting requires confirmation.
 
 Installed settings are stored under `%LOCALAPPDATA%\GitNest`. Portable settings
 and logs remain beside the portable application. `config.toml` contains
